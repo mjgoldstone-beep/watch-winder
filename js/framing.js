@@ -10,21 +10,40 @@ export const normAngle = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
 
 export const plain = (w, h) => ({ x: 0.5, y: h / w / 2, r: (Math.min(w, h) / w / 2) * FILL, angle: 0, tone: false, backdrop: false });
 
-// Turns the points Claude found into a framing, or null if they make no sense.
+// Raise this when automatic framing improves, and every photo that wasn't
+// adjusted by hand is done again the next time the app opens.
+export const VERSION = 2;
+export const needsFixing = (f) => !f || (!f.hand && !f.original && f.v !== VERSION);
+
+// Turns the points Claude found into a framing, or null if there is no watch.
 export function fromPoints(p, w, h) {
   if (!p?.watch_visible) return null;
   const { twelve: a, six: b, center: c, case_box: box } = p;
-  const all = [a?.x, a?.y, b?.x, b?.y, c?.x, c?.y, box?.left, box?.top, box?.right, box?.bottom];
-  if (!all.every(Number.isFinite)) return null;
+  const good = (...n) => n.every(Number.isFinite);
+  const make = (x, y, r, angle) => (x < 0 || y < 0 || x > w || y > h || r < Math.min(w, h) * 0.04 || r > Math.max(w, h) ? null
+    : { x: x / w, y: y / w, r: r / w, angle, tone: true, backdrop: true, v: VERSION });
+  if (!good(box?.left, box?.top, box?.right, box?.bottom)) return null;
   const boxR = (box.right - box.left + box.bottom - box.top) / 4;
-  let r = Math.hypot(a.x - b.x, a.y - b.y) / 2;
-  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-  if (boxR <= 0 || r < Math.min(w, h) * 0.04 || r > Math.max(w, h)) return null;
-  // The three measurements should agree. If not, the answer is unreliable.
-  if (r / boxR < 0.6 || r / boxR > 1.5 || Math.hypot(mid.x - c.x, mid.y - c.y) > r * 0.45) return null;
-  const x = (mid.x + c.x) / 2, y = (mid.y + c.y) / 2;
-  if (x < 0 || y < 0 || x > w || y > h) return null;
-  return { x: x / w, y: y / w, r: r / w, angle: normAngle((Math.atan2(a.x - b.x, b.y - a.y) * 180) / Math.PI), tone: true, backdrop: true };
+  if (good(a?.x, a?.y, b?.x, b?.y, c?.x, c?.y)) {
+    const r = Math.hypot(a.x - b.x, a.y - b.y) / 2;
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    // The three measurements should agree before the tilt is trusted.
+    if (r / boxR >= 0.6 && r / boxR <= 1.5 && Math.hypot(mid.x - c.x, mid.y - c.y) <= r * 0.45) {
+      return make((mid.x + c.x) / 2, (mid.y + c.y) / 2, r, normAngle((Math.atan2(a.x - b.x, b.y - a.y) * 180) / Math.PI));
+    }
+  }
+  // Otherwise still center and size it from the box, without turning it.
+  return make((box.left + box.right) / 2, (box.top + box.bottom) / 2, boxR, 0);
+}
+
+// The second look: `again` was measured on a straightened close-up (a square
+// picture drawn with `first`), so it is converted back to the original photo.
+export function refine(first, again) {
+  if (!again) return first;
+  const unit = first.r / (0.5 * FILL);
+  const dx = (again.x - 0.5) * unit, dy = (again.y - 0.5) * unit;
+  const a = (first.angle * Math.PI) / 180;
+  return { ...first, x: first.x + dx * Math.cos(a) - dy * Math.sin(a), y: first.y + dx * Math.sin(a) + dy * Math.cos(a), r: again.r * unit, angle: normAngle(first.angle + again.angle) };
 }
 
 // Gentle light correction, measured on the watch only so a bright table or a

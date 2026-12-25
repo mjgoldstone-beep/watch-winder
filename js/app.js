@@ -1,9 +1,10 @@
 import { DEFS, ICONS, bezel, movement, setHands } from './art.js';
 import * as store from './store.js';
 import { preparePhoto } from './photos.js';
-import { cleanPicture, draw, fromPoints, limit, normAngle, openImage, plain } from './framing.js';
+import { cleanPicture, draw, fromPoints, limit, needsFixing, normAngle, openImage, plain, refine, VERSION } from './framing.js';
 import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
 
+const APP_VERSION = '3';
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const sheet = $('#sheet');
@@ -106,41 +107,66 @@ async function lookUp(id) {
   await render();
 }
 
-// ---------- tidying photos ----------
-// Each photo is looked at once. Pictures wait their turn so a big collection
-// doesn't send everything at the same moment.
-const tidying = new Set();
-let queue = Promise.resolve();
-let tidyBlocked = false;
+// ---------- fixing photos ----------
+const fixing = new Set();
+const fix = { done: 0, total: 0, error: '' };
+const waitingPhotos = [];
+let workers = 0;
+let fixBlocked = false;
+const CLOSEUP = 960;
 
 async function findFraming(id) {
   const lib = await ai();
+  const client = lib.makeClient(store.settings().key);
+  const look = async (blob, w, ht) => fromPoints(await lib.locate(client, await store.toBase64(blob), w, ht, { onCost: addCost }), w, ht);
   const blob = await store.getPhoto(id);
   const img = await openImage(blob);
-  const { naturalWidth: w, naturalHeight: ht } = img;
-  const points = await lib.locate(lib.makeClient(store.settings().key), await store.toBase64(blob), w, ht, { onCost: addCost });
-  return fromPoints(points, w, ht);
+  const first = await look(blob, img.naturalWidth, img.naturalHeight);
+  if (!first) return null;
+  // Look again at the straightened close-up and correct what is left.
+  const closeup = await cleanPicture(blob, { ...first, tone: false, backdrop: false }, CLOSEUP);
+  return limit(refine(first, await look(closeup, CLOSEUP, CLOSEUP)), img.naturalWidth, img.naturalHeight);
 }
 
-function tidyPhotos(watches) {
-  if (!store.settings().key || tidyBlocked) return;
+function fixPhotos(watches) {
+  if (!store.settings().key || fixBlocked) return;
+  if (!fixing.size) Object.assign(fix, { done: 0, total: 0, error: '' });
   for (const w of watches) for (const id of w.photoIds) {
-    if (w.framing?.[id] || tidying.has(id)) continue;
-    tidying.add(id);
-    queue = queue.then(async () => {
-      try {
-        if (tidyBlocked) return;
-        const f = await findFraming(id);
-        await store.patchWatch(w.id, (c) => { if (c.photoIds.includes(id)) (c.framing ??= {})[id] ??= f ?? { skipped: true }; });
-      } catch (e) {
-        // Left untouched, so it is tried again the next time the app opens.
-        console.error(e);
-        const lib = await ai().catch(() => null);
-        if (!lib || lib.isKeyProblem(e)) tidyBlocked = true;
-        if (lib && !sheet.open) toast(`Photos not tidied. ${lib.explain(e)}`);
-      } finally { tidying.delete(id); if (!sheet.open) await render(); }
-    });
+    if (!needsFixing(w.framing?.[id]) || fixing.has(id)) continue;
+    fixing.add(id); fix.total++;
+    waitingPhotos.push([w.id, id]);
   }
+  while (workers < 3 && waitingPhotos.length) { workers++; fixWorker(); }
+}
+
+async function fixWorker() {
+  while (waitingPhotos.length) {
+    const [watch, id] = waitingPhotos.shift();
+    try {
+      if (!fixBlocked) {
+        const f = await findFraming(id);
+        await store.patchWatch(watch, (c) => { if (c.photoIds.includes(id) && needsFixing(c.framing?.[id])) (c.framing ??= {})[id] = f ?? { notFound: true, v: VERSION }; });
+        fix.done++;
+      }
+    } catch (e) {
+      // Left unmarked, so it is tried again next time.
+      console.error(e);
+      const lib = await ai().catch(() => null);
+      if (lib?.isKeyProblem(e)) fixBlocked = true;
+      fix.error = lib ? lib.explain(e) : 'The connection dropped. Check your signal and try again.';
+    }
+    fixing.delete(id);
+    if (!sheet.open && !location.hash.startsWith('#/settings')) await render();
+  }
+  workers--;
+  if (!workers) updateWhenIdle();
+}
+
+const retryPhotos = guard(async () => { fixBlocked = false; fix.error = ''; fixPhotos(await store.allWatches()); await render(); });
+function fixNote() {
+  if (fixing.size) return h('p', { class: 'note' }, `Centering and straightening photos, ${Math.min(fix.done + 1, fix.total)} of ${fix.total}. Keep the app open.`);
+  if (fix.error) return h('div', { class: 'note bad' }, h('p', {}, `Some photos weren’t fixed. ${fix.error}`), h('button', { class: 'text', type: 'button', onclick: retryPhotos }, 'Try again'));
+  return null;
 }
 
 // ---------- home ----------
@@ -174,6 +200,7 @@ async function home() {
   return [
     h('header', { class: 'top' }, h('h1', {}, 'Winder'), h('a', { class: 'round', href: '#/settings', 'aria-label': 'Settings', art: ICONS.settings })),
     hero, plate,
+    fixNote() ?? (!s.key && all.some((w) => w.photoIds.some((p) => needsFixing(w.framing?.[p]))) && h('p', { class: 'note' }, 'Add your Claude key in ', h('a', { href: '#/settings' }, 'Settings'), ' to center and straighten your photos.')),
     h('nav', { class: 'tabs', 'aria-label': 'Show' }, Object.entries(TABS).map(([k, label]) =>
       h('button', { type: 'button', 'aria-pressed': String(tab === k), onclick: () => { tab = k; render(); } }, label))),
     h('div', { class: 'controls' },
@@ -245,12 +272,12 @@ async function detail(id) {
       row('Turns per day', wind.turns_per_day ? String(wind.turns_per_day) : 'Not found'),
       row('Direction', { both: 'Both ways', clockwise: 'Clockwise', counterclockwise: 'Counterclockwise', unknown: 'Not found' }[wind.direction]))),
     info && h('div', { class: 'fine pad' }, links(info.spec_sources)),
-    h('section', { class: 'panel' }, h('h2', {}, 'Photos'), w.photoIds.some((p) => tidying.has(p)) && h('p', { class: 'fine tidy' }, 'Centering and straightening…'), h('div', { class: 'photos' },
+    h('section', { class: 'panel' }, h('h2', {}, 'Photos'), w.photoIds.some((p) => fixing.has(p)) || fix.error ? fixNote() : w.photoIds.some((p) => w.framing?.[p]?.notFound) && h('p', { class: 'note' }, 'The watch couldn’t be found in one of these photos. Tap it to adjust it by hand.'), h('div', { class: 'photos' },
       w.photoIds.map((p, i) => h('button', { type: 'button', 'aria-label': `Photo ${i + 1} of ${w.photoIds.length}`, onclick: guard(() => openPhoto(w, p)) }, photo(w, p, ''))),
       h('label', { class: 'more', 'aria-label': 'Add photos' }, h('span', { art: ICONS.plus }), h('input', { type: 'file', accept: 'image/*', multiple: true, onchange: guard(async (e) => {
         const ids = await store.addPhotos(await Promise.all([...e.target.files].map((x) => preparePhoto(x))));
         await store.patchWatch(id, (c) => c.photoIds.push(...ids));
-        tidyPhotos([await store.getWatch(id)]);
+        fixPhotos([await store.getWatch(id)]);
         render();
       }) })))),
   ];
@@ -269,11 +296,20 @@ async function settingsPage() {
         const v = key.value.trim();
         if (!v.startsWith('sk-ant-') || v.startsWith('sk-ant-admin')) return toast(v.startsWith('sk-ant-admin') ? 'That is an admin key. Create a regular API key instead.' : 'A Claude key starts with sk-ant-.');
         store.saveSettings({ key: v }); toast('Key saved on this phone.'); render();
-        tidyBlocked = false; store.allWatches().then(tidyPhotos);
+        fixBlocked = false; store.allWatches().then(fixPhotos);
       } }, h('label', { for: 'key' }, 'API key'), key, h('button', { class: 'btn' }, s.key ? 'Replace key' : 'Save key')),
       s.key && h('button', { class: 'btn quiet', type: 'button', onclick: () => { store.saveSettings({ key: '' }); toast('Key removed.'); render(); } }, 'Remove key'),
       h('p', { class: 'fine' }, h('a', { href: 'https://platform.claude.com/settings/keys', target: '_blank', rel: 'noopener noreferrer' }, 'Create a key in the Claude Console'), '. Set a monthly spending limit there too. The key is saved only on this phone, sent only to Claude, and never put in backups.'),
       s.spent > 0 && h('p', { class: 'fine' }, `Used from this phone so far: about ${s.spent < 0.01 ? 'one cent' : '$' + s.spent.toFixed(2)}.`)),
+    h('section', { class: 'panel' }, h('h2', {}, 'Photos'),
+      h('p', {}, 'Photos are centered, sized and straightened automatically. This does them all again, except the ones you adjusted by hand.'),
+      h('button', { class: 'btn', type: 'button', onclick: guard(async () => {
+        if (!s.key) return toast('Save your Claude key first.');
+        const all = await store.allWatches();
+        for (const w of all) await store.patchWatch(w.id, (c) => { for (const [p, f] of Object.entries(c.framing ?? {})) if (!f.hand && !f.original) f.v = 0; });
+        location.hash = '#/';
+        await retryPhotos();
+      }) }, 'Fix all photos')),
     h('section', { class: 'panel' }, h('h2', {}, 'Backup'),
       h('p', {}, 'Your collection is stored only on this phone. Save a backup now and then, and before you change phones. Backups include serial numbers and photos, so keep them private.'),
       h('button', { class: 'btn', type: 'button', onclick: guard(saveBackup) }, 'Save a backup'),
@@ -281,9 +317,10 @@ async function settingsPage() {
         const [file] = e.target.files; e.target.value = '';
         if (!file) return;
         const n = await store.importBackup(file);
-        urls.clear(); store.allWatches().then(tidyPhotos); toast(`Restored ${n} ${n === 1 ? 'watch' : 'watches'}.`);
+        urls.clear(); store.allWatches().then(fixPhotos); toast(`Restored ${n} ${n === 1 ? 'watch' : 'watches'}.`);
       }) }))),
     h('section', { class: 'panel' }, h('h2', {}, 'Put it on your home screen'), h('p', {}, 'iPhone: open this page in Safari, tap Share, then Add to Home Screen. Do this before adding watches, because the home screen app keeps its own separate collection.'), h('p', {}, 'Android: open the Chrome menu, then Add to Home screen.')),
+    h('p', { class: 'fine pad' }, `Version ${APP_VERSION}`),
   ];
 }
 
@@ -305,7 +342,7 @@ function openSheet(heading, ...body) {
   if (!sheet.open) sheet.showModal();
   sheet.scrollTop = 0;
 }
-sheet.addEventListener('close', () => { onSheetClose?.(); onSheetClose = undefined; sheet.replaceChildren(); });
+sheet.addEventListener('close', () => { setTimeout(updateWhenIdle, 1500); onSheetClose?.(); onSheetClose = undefined; sheet.replaceChildren(); });
 
 const input = (name, label, value, props = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', type: 'text', autocomplete: 'off', ...props }));
 const select = (name, label, value, options) => h('label', { class: 'field' }, h('span', {}, label), h('select', { name }, options.map(([v, t]) => h('option', { value: v, selected: v === (value ?? '') }, t))));
@@ -369,7 +406,7 @@ function openAdd() {
         navigator.storage?.persist?.();
         tab = w.status;
         sheet.close();
-        tidyPhotos([w]);
+        fixPhotos([w]);
         location.hash = `#/w/${w.id}`;
         if (store.settings().key) lookUp(w.id);
       } finally { btn.disabled = false; }
@@ -479,9 +516,9 @@ async function openPhoto(w, id) {
     h('label', { class: 'slide' }, h('span', {}, 'Size'), size), h('label', { class: 'slide' }, h('span', {}, 'Tilt'), turn),
     h('div', { class: 'controls' }, h('label', { class: 'rocker' }, tone, h('span', {}, 'Better light')), h('label', { class: 'rocker' }, backdrop, h('span', {}, 'Dark backdrop'))),
     h('div', { class: 'pair' }, auto, h('button', { class: 'btn quiet', type: 'button', onclick: () => { set({ angle: normAngle(f.angle - 90) }); sync(); } }, 'Turn 90°')),
-    h('button', { class: 'btn', type: 'button', onclick: guard(() => (changed ? save(f) : sheet.close())) }, 'Save'),
-    h('button', { class: 'btn quiet', type: 'button', onclick: guard(() => save({ skipped: true })) }, 'Use the original photo'),
-    w.photoIds[0] !== id && h('button', { class: 'btn quiet', type: 'button', onclick: guard(async () => { await store.patchWatch(w.id, (c) => { c.photoIds = [id, ...c.photoIds.filter((p) => p !== id)]; if (changed) (c.framing ??= {})[id] = f; }); sheet.close(); render(); }) }, 'Show this one in the winder'),
+    h('button', { class: 'btn', type: 'button', onclick: guard(() => (changed ? save({ ...f, hand: true }) : sheet.close())) }, 'Save'),
+    h('button', { class: 'btn quiet', type: 'button', onclick: guard(() => save({ original: true })) }, 'Use the original photo'),
+    w.photoIds[0] !== id && h('button', { class: 'btn quiet', type: 'button', onclick: guard(async () => { await store.patchWatch(w.id, (c) => { c.photoIds = [id, ...c.photoIds.filter((p) => p !== id)]; if (changed) (c.framing ??= {})[id] = { ...f, hand: true }; }); sheet.close(); render(); }) }, 'Show this one in the winder'),
     h('button', { class: 'btn danger', type: 'button', onclick: guard(async () => { await store.patchWatch(w.id, (c) => { c.photoIds = c.photoIds.filter((p) => p !== id); if (c.framing) delete c.framing[id]; }); await store.deletePhoto(id); sheet.close(); render(); }) }, 'Delete photo'));
   sync();
 }
@@ -500,6 +537,24 @@ const render = guard(async () => {
 });
 addEventListener('hashchange', () => { if (sheet.open) sheet.close(); render(); });
 setInterval(() => { if (!document.hidden) setHands(app); }, 1000);
-render().then(() => store.allWatches()).then(tidyPhotos).catch(console.error);
+render().then(() => store.allWatches()).then(fixPhotos).catch(console.error);
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+// Home screen apps can stay open for days. Look for a new version whenever the
+// app comes back into view, and switch to it once nothing is in progress.
+let updateReady = false;
+function updateWhenIdle() {
+  if (updateReady && !sheet.open && !fixing.size && ![...jobs.values()].some((j) => !j.error) && location.hash !== '#/settings') location.reload();
+}
+if ('serviceWorker' in navigator) {
+  const hadVersion = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { updateReady = hadVersion; updateWhenIdle(); });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(console.error);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  updateWhenIdle();
+  // Never redraw over a sheet or a half-typed key.
+  store.allWatches().then((all) => { fixPhotos(all); if (fixing.size && !sheet.open && location.hash !== '#/settings') return render(); }).catch(console.error);
+});

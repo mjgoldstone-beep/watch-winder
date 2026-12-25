@@ -153,7 +153,8 @@ dialog .body { padding: 4px 20px calc(28px + env(safe-area-inset-bottom)); }
 .adjust canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .adjust .frame { pointer-events: none; }
 .center { text-align: center; padding: 6px 0 4px; }
-.tidy { padding: 0 0 10px; }
+.note { padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--rose); border-radius: 6px; font-size: 16px; }
+.note.bad { border-color: var(--bad); }
 .slide { display: grid; grid-template-columns: 44px 1fr; align-items: center; min-height: 46px; }
 .slide span { color: var(--dim); }
 .slide input { width: 100%; min-height: 44px; accent-color: var(--rose); }
