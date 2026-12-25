@@ -4,7 +4,7 @@ import { preparePhoto } from './photos.js';
 import { cleanPicture, draw, fromPoints, limit, needsFixing, normAngle, openImage, plain, refine, VERSION } from './framing.js';
 import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
 
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const sheet = $('#sheet');
@@ -237,6 +237,7 @@ function cloudPanel() {
     h('p', { class: 'fine' }, `Saved in ${github.repo}. Photos you delete in Winder stay in the backup.`),
     h('button', { class: 'btn quiet', type: 'button', disabled: cloud.busy, onclick: () => { clearTimeout(cloudTimer); store.saveSettings({ github: null }); Object.assign(cloud, { error: '', other: false }); toast('Disconnected. The backup is still on GitHub.'); render(); } }, 'Disconnect'));
   return h('section', { class: 'panel' }, h('h2', {}, 'GitHub backup'), about,
+    h('p', {}, h('a', { href: 'https://github.com/settings/personal-access-tokens/new?name=Winder%20backup&description=Lets%20Winder%20save%20photos&expires_in=365&contents=write', target: '_blank', rel: 'noopener' }, 'Create a GitHub token'), ', choose “Only select repositories”, pick your private backup repository, then paste the token below.'),
     h('form', { onsubmit: guard(async (e) => {
       e.preventDefault();
       const v = values(e.target);
