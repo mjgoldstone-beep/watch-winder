@@ -32,6 +32,23 @@ export const RESEARCH_SCHEMA = obj({
   winding: obj({ self_winding: { type: 'boolean' }, turns_per_day: num, direction: { type: 'string', enum: ['both', 'clockwise', 'counterclockwise', 'unknown'] } }),
 });
 
+const point = obj({ x: { type: 'number' }, y: { type: 'number' } });
+export const LOCATE_SCHEMA = obj({
+  watch_visible: { type: 'boolean' },
+  orientation_evidence: str,
+  case_box: obj({ left: { type: 'number' }, top: { type: 'number' }, right: { type: 'number' }, bottom: { type: 'number' } }),
+  center: point, twelve: point, six: point,
+});
+
+const locatePrompt = (w, h) => `Locate the watch head in this ${w} by ${h} pixel photo so the photo can be centered and straightened. Give every position in absolute pixels, with the origin at the top left.
+
+- case_box: the tightest upright box around the case and bezel, leaving out the crown, lugs and bracelet.
+- center: the middle of the dial, where the hands are attached.
+- twelve: the point on the outer edge of the bezel at 12 o'clock.
+- six: the point on the outer edge of the bezel at 6 o'clock, directly opposite through the center.
+
+Find 12 o'clock from the dial itself: the 12 marker, the logo and the way the text reads. The hands do not show it, and the photo may be sideways or upside down. The crown is usually at 3 o'clock. For a photo of the caseback, use the direction in which the bracelet or lugs run and the engraving reads upright. In orientation_evidence, name briefly what shows which way is up. If several watches are visible, use the most prominent one. If no watch face or caseback is clearly visible, set watch_visible to false and use zeros.`;
+
 const IDENTIFY_PROMPT = `Identify the wristwatch in these photos for its owner's collection. All photos show the same watch.
 
 Work from what is visible: dial text and logo, case and bezel shape, hands and markers, subdials and date position, bracelet, materials, and any engraving or caseback. Give the full reference number, including the suffix for metal and dial, only when the visible details support it. If several references fit, give the most likely one, set confidence to medium or low, and list the others in alternatives with the visible difference that separates them. Leave reference or nickname as an empty string when unknown.
@@ -110,6 +127,22 @@ export async function identify(client, photosBase64, hooks = {}) {
   });
   return data;
 }
+
+// Finds where the watch is in one photo. Works on photos up to 1600 pixels,
+// which Claude sees at full size, so its pixel positions need no conversion.
+export async function locate(client, photoBase64, width, height, hooks = {}) {
+  const { data } = await ask(client, {
+    ...hooks,
+    schema: LOCATE_SCHEMA,
+    content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: photoBase64 } },
+      { type: 'text', text: locatePrompt(width, height) },
+    ],
+  });
+  return data;
+}
+
+export const isKeyProblem = (e) => e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError || e instanceof Anthropic.BadRequestError;
 
 export async function research(client, watch, hooks = {}, today = new Date().toDateString()) {
   const { data, seen } = await ask(client, {

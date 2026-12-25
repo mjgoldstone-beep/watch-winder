@@ -149,7 +149,15 @@ dialog .body { padding: 4px 20px calc(28px + env(safe-area-inset-bottom)); }
 .alts h3 { font-size: 16px; color: var(--dim); font-weight: 400; padding: 14px 0 6px; }
 .alts button { display: block; width: 100%; text-align: left; padding: 10px 12px; margin-bottom: 6px; border: 1px solid var(--edge); border-radius: 5px; }
 .alts b { font-weight: 500; display: block; } .alts span { color: var(--dim); font-size: 15px; }
-.full img { width: 100%; border-radius: 6px; }
+.adjust { width: min(100%, 360px); margin: auto; }
+.adjust canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.adjust .frame { pointer-events: none; }
+.center { text-align: center; padding: 6px 0 4px; }
+.tidy { padding: 0 0 10px; }
+.slide { display: grid; grid-template-columns: 44px 1fr; align-items: center; min-height: 46px; }
+.slide span { color: var(--dim); }
+.slide input { width: 100%; min-height: 44px; accent-color: var(--rose); }
+.pair { display: grid; grid-template-columns: 3fr 2fr; gap: 10px; }
 #toast { inset: auto 16px; width: auto; border: 0; bottom: calc(20px + env(safe-area-inset-bottom)); max-width: 440px; margin: auto; padding: 13px 16px; border-radius: 6px; background: #edf0f2; color: #14181b; text-align: center; pointer-events: none; }
 
 @media (min-width: 520px) { .cabinet { grid-template-columns: 1fr 1fr 1fr; } .bay:last-child:nth-child(odd) { grid-column: auto; } .bay:last-child:nth-child(odd) .bezel { width: 100%; } }
