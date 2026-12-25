@@ -5,6 +5,7 @@ A phone app for a watch collection, styled as a watch winder with an openworked 
 - Take a photo or pick one from the library; Claude identifies the watch and you confirm it.
 - Each photo is centered, sized and straightened to match the others. Claude finds the watch in the picture and the app does the rest; the original is kept, and you can adjust it by hand by tapping a photo.
 - Claude then searches the web for full specifications, the new price and the resale price, with links to its sources.
+- A chat bubble on each watch lets you tell Claude what you know, to correct the identification or fill in details. Nothing changes until you accept it.
 - Track the date acquired and how long you've owned it, price paid, serial number, box and papers, servicing, and days worn.
 - Sort by date acquired, value, brand or longest unworn. Separate lists for Collection, Wishlist and Sold.
 
@@ -28,7 +29,7 @@ Free GitHub accounts need the repository to be public for Pages. Only the app's 
 ## Where things are kept
 
 - Watches, photos and the key are stored on the phone only. Clearing the browser's data or deleting the app erases them, so use **Settings → Save a backup** regularly.
-- When you identify a watch or tidy its photos, the photos go to Claude, with location data removed. For prices, only the brand, model, reference and nickname are sent. Serial number, price paid, dates and notes are never sent.
+- When you identify a watch or tidy its photos, the photos go to Claude, with location data removed. For prices, only the brand, model, reference and nickname are sent. Saved serial numbers, prices paid, dates and notes are not sent. Anything you type in the chat is sent to Claude, so leave out what you'd rather keep private.
 - Never put the key in the code or in this repository.
 
 ## Working on it

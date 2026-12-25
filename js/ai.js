@@ -49,15 +49,21 @@ const locatePrompt = (w, h) => `Locate the watch head in this ${w} by ${h} pixel
 
 Find 12 o'clock from the dial itself: the 12 marker, the logo and the way the text reads. The hands do not show it, and the photo may be sideways or upside down. The crown is usually at 3 o'clock. For a photo of the caseback, use the direction in which the bracelet or lugs run and the engraving reads upright. In orientation_evidence, name briefly what shows which way is up. If several watches are visible, use the most prominent one. If no watch face or caseback is clearly visible, set watch_visible to false and use zeros.`;
 
+const NO_VERDICT = `Do not judge or hint at whether the watch is authentic; a photo cannot settle that. Before calling a detail unusual, consider anniversary, limited, boutique and special-order editions, which often have unusual dials, markers and engravings. If a visible detail does not match the reference, name the detail and the mismatch neutrally.`;
+
+const ownerSays = (facts) => (facts ? `\n\nThe owner has told us this about the watch:\n<owner_information>\n${facts}\n</owner_information>\nThe owner has the watch in hand, so rely on this over a guess from the photo. If it conflicts with something clearly visible, say what conflicts.` : '');
+
 const IDENTIFY_PROMPT = `Identify the wristwatch in these photos for its owner's collection. All photos show the same watch.
 
 Work from what is visible: dial text and logo, case and bezel shape, hands and markers, subdials and date position, bracelet, materials, and any engraving or caseback. Give the full reference number, including the suffix for metal and dial, only when the visible details support it. If several references fit, give the most likely one, set confidence to medium or low, and list the others in alternatives with the visible difference that separates them. Leave reference or nickname as an empty string when unknown.
 
-In evidence, write one or two short sentences naming the details that led to the answer. In better_photo, name the one extra photo that would settle any doubt, or leave it empty. If something suggests the watch may not be authentic, say so plainly in evidence. If there is no watch, set is_watch to false and leave the other text empty.`;
+In evidence, write one or two short sentences naming the details that led to the answer. In better_photo, name the one extra photo that would settle any doubt, or leave it empty. ${NO_VERDICT} If there is no watch, set is_watch to false and leave the other text empty.`;
+
+const describe = (w) => [w.brand, w.model, w.reference && `reference ${w.reference}`, w.nickname && `(${w.nickname})`].filter(Boolean).join(' ') || 'not identified yet';
 
 const researchPrompt = (w, today) => `Research this watch for its owner's collection record. Today is ${today}. The owner is in the United States, so use US dollars.
 
-Watch: ${[w.brand, w.model, w.reference && `reference ${w.reference}`, w.nickname && `(${w.nickname})`].filter(Boolean).join(' ')}
+Watch: ${describe(w)}${ownerSays(w.facts)}
 
 Search the web and report:
 1. Specifications, as complete as the sources allow: case (diameter, thickness, lug to lug, material, crystal, caseback, water resistance), dial, movement (caliber, type, frequency, jewels, power reserve, functions), bracelet or strap and clasp, and general facts (production years, limited edition size). Prefer the manufacturer's site. Leave out anything you cannot find; do not guess.
@@ -116,13 +122,13 @@ async function ask(client, { content, schema, tools, onSearch, onCost, signal })
   throw new Error('The search took too long. Try again.');
 }
 
-export async function identify(client, photosBase64, hooks = {}) {
+export async function identify(client, photosBase64, hooks = {}, facts = '') {
   const { data } = await ask(client, {
     ...hooks,
     schema: IDENTIFY_SCHEMA,
     content: [
       ...photosBase64.map((d) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d } })),
-      { type: 'text', text: IDENTIFY_PROMPT },
+      { type: 'text', text: IDENTIFY_PROMPT + ownerSays(facts) },
     ],
   });
   return data;
@@ -140,6 +146,63 @@ export async function locate(client, photoBase64, width, height, hooks = {}) {
     ],
   });
   return data;
+}
+
+const BOX = ['Full set', 'Box only', 'Papers only', 'Watch only'];
+export const CHAT_SCHEMA = obj({
+  reply: str,
+  changes: obj({
+    brand: str, model: str, reference: str, nickname: str,
+    acquired: str, price_paid: num, serial: str, box_papers: { type: 'string', enum: ['', ...BOX] }, last_service: str, note_to_add: str,
+  }),
+  facts: str,
+});
+
+const chatPrompt = (w, chat, today) => `You are the assistant inside Winder, an app where an owner keeps a record of their watches. The owner is telling you what they know about one watch, mainly to get its identification right. Today is ${today}.
+
+Current record: ${describe(w)}${ownerSays(w.facts)}
+${w.photoCount ? 'The photos of this watch are above.' : 'There are no photos of this watch.'}
+
+Conversation so far, oldest first:
+<conversation>
+${chat.map((m) => `${m.me ? 'Owner' : 'You'}: ${m.text}${m.declined ? ' (the owner did not accept the suggested change)' : ''}`).join('\n')}
+</conversation>
+
+Answer the owner's last message.
+- Combine what they say with what the photos show. The owner has the watch in hand, so rely on what they state, and if they give a reference outright, use it. If it conflicts with something clearly visible, say so briefly and ask one question that would settle it.
+- ${NO_VERDICT}
+- Search the web only when it is needed to match their information to an exact reference or to answer their question. Never put a serial number, a price they paid, or anything personal in a search.
+- reply: plain, friendly text of one to three short sentences, with no formatting. If you suggest changes, say what and why; the app shows them with a button to accept, so do not claim they are already made.
+- changes: only fields the record should change because of this conversation. Leave everything else as an empty string, or null for price_paid. When the identification changes, fill in brand, model and reference together. Dates are YYYY-MM-DD, and only when the owner gave a full date or clearly agreed to an approximate one; if they gave only a month or year, ask for the day or offer the first of the month. price_paid is in US dollars. Use note_to_add for things worth keeping that fit no other field.
+- facts: everything the owner has stated so far, here and in the record, that helps identify, describe or price the watch, in a few short sentences. Leave out the serial number, price paid, dates of ownership and anything personal. Empty if there is nothing.`;
+
+export async function chat(client, watch, messages, photosBase64, hooks = {}, today = new Date().toDateString()) {
+  const { data } = await ask(client, {
+    ...hooks,
+    schema: CHAT_SCHEMA,
+    tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 4, user_location: { type: 'approximate', country: 'US' } }],
+    content: [
+      ...photosBase64.map((d) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: d } })),
+      { type: 'text', text: chatPrompt({ ...watch, photoCount: photosBase64.length }, messages, today) },
+    ],
+  });
+  return data;
+}
+
+// Turns Claude's suggestions into the app's own fields, keeping only valid
+// values that would really change something.
+export function usableChanges(c, w, todayIso) {
+  const out = {};
+  const put = (k, v) => { if (v && v !== (w[k] ?? '')) out[k] = v; };
+  const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(v + 'T12:00:00')) && v <= todayIso ? v : '');
+  for (const k of ['brand', 'model', 'reference', 'nickname', 'serial']) put(k, c[k]?.trim());
+  put('acquired', date(c.acquired));
+  put('lastService', date(c.last_service));
+  put('boxPapers', BOX.includes(c.box_papers) ? c.box_papers : '');
+  if (Number.isFinite(c.price_paid) && c.price_paid > 0) put('pricePaid', c.price_paid);
+  const note = c.note_to_add?.trim();
+  if (note && !(w.notes ?? '').includes(note)) out.addNote = note;
+  return out;
 }
 
 export const isKeyProblem = (e) => e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError || e instanceof Anthropic.BadRequestError;

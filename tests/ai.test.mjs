@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { makeClient, identify, research, tidy, explain, costOf } from '../js/ai.js';
+import { makeClient, identify, chat, usableChanges, research, tidy, explain, costOf } from '../js/ai.js';
 import { ownedFor, serviceDue, range, SORTS } from '../js/format.js';
 
 // Stands in for Claude: replays canned replies in the real streaming format.
@@ -103,4 +103,33 @@ test('how long a watch has been owned, and sorting by date acquired', () => {
   assert.equal(ownedFor('', now), '');
   const ws = [{ id: 1 }, { id: 2, acquired: '2020-01-01' }, { id: 3, acquired: '2024-01-01' }];
   assert.deepEqual(ws.sort(SORTS.acquired[1]).map((w) => w.id), [3, 2, 1]);
+});
+
+const none = { brand: '', model: '', reference: '', nickname: '', acquired: '', price_paid: null, serial: '', box_papers: '', last_service: '', note_to_add: '' };
+
+test('chat sends the photos, the record and the whole conversation, but no private fields', async () => {
+  const { client, sent } = fake([{ content: [text({ reply: 'Got it.', changes: none, facts: 'Platinum.' })] }]);
+  const w = { brand: 'Patek Philippe', model: 'Nautilus', reference: '5711', serial: 'SECRET1', pricePaid: 98765, notes: 'from my uncle', facts: 'Limited edition.' };
+  const r = await chat(client, w, [{ me: true, text: 'It is the 40th anniversary' }, { text: 'Which metal?', declined: true }, { me: true, text: 'Platinum' }], ['AAA']);
+  assert.equal(r.reply, 'Got it.');
+  const [img, t] = sent[0].body.messages[0].content;
+  assert.equal(img.type, 'image');
+  for (const s of ['reference 5711', 'Limited edition.', 'Owner: It is the 40th anniversary', 'You: Which metal?', 'did not accept', 'Owner: Platinum']) assert.ok(t.text.includes(s), s);
+  for (const s of ['SECRET1', '98765', 'uncle']) assert.ok(!t.text.includes(s), s);
+});
+
+test('what the owner says reaches identification and price research', async () => {
+  const { client, sent } = fake([{ content: [text({ is_watch: true })] }, { content: [text(info())] }]);
+  await identify(client, ['A'], {}, 'Platinum, 700 made');
+  await research(client, { brand: 'X', facts: 'Platinum, 700 made' });
+  assert.ok(sent[0].body.messages[0].content[1].text.includes('Platinum, 700 made'));
+  assert.ok(sent[1].body.messages[0].content.includes('Platinum, 700 made'));
+});
+
+test('only valid suggestions that change something are offered', () => {
+  const w = { brand: 'Omega', model: 'Speedmaster', notes: 'Gift' };
+  assert.deepEqual(usableChanges({ ...none, brand: 'Omega', model: 'Speedmaster' }, w, '2026-12-25'), {});
+  assert.deepEqual(usableChanges({ ...none, acquired: '2030-01-01', last_service: 'last May', price_paid: -5, box_papers: 'Maybe', note_to_add: 'Gift' }, w, '2026-12-25'), {});
+  assert.deepEqual(usableChanges({ ...none, reference: '310.30', acquired: '2020-05-01', price_paid: 6500, box_papers: 'Full set', note_to_add: 'Bought in Geneva' }, w, '2026-12-25'),
+    { reference: '310.30', acquired: '2020-05-01', boxPapers: 'Full set', pricePaid: 6500, addNote: 'Bought in Geneva' });
 });

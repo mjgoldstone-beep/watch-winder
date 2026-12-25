@@ -4,10 +4,11 @@ import { preparePhoto } from './photos.js';
 import { cleanPicture, draw, fromPoints, limit, needsFixing, normAngle, openImage, plain, refine, VERSION } from './framing.js';
 import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
 
-const APP_VERSION = '3';
+const APP_VERSION = '4';
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const sheet = $('#sheet');
+const chatBox = $('#chat');
 $('#defs').innerHTML = DEFS;
 
 // Builds elements. Text always goes in as text, never as HTML, so nothing that
@@ -99,7 +100,7 @@ async function lookUp(id) {
       if (info.resale_price.typical) (cur.history ??= []).push({ on: info.checkedAt, typical: info.resale_price.typical });
     });
     jobs.delete(id);
-    if (stale) toast('The watch details changed during the lookup. Run it again.');
+    if (stale) return lookUp(id); // the details changed meanwhile, so start over
   } catch (e) {
     console.error(e);
     job.error = lib ? lib.explain(e) : 'The connection dropped. Check your signal and try again.';
@@ -280,6 +281,7 @@ async function detail(id) {
         fixPhotos([await store.getWatch(id)]);
         render();
       }) })))),
+    h('button', { class: 'bubble', type: 'button', 'aria-label': 'Tell Winder about this watch', art: ICONS.chat, onclick: () => chatAbout(id) }),
   ];
 }
 
@@ -352,6 +354,9 @@ const values = (form) => Object.fromEntries([...new FormData(form)].map(([k, v])
 
 function openAdd() {
   const blobs = [];
+  const talk = []; // chat before the watch is saved
+  let facts = '';
+  let extra = {};
   const previews = [];
   const abort = new AbortController();
   onSheetClose = () => { abort.abort(); previews.forEach(URL.revokeObjectURL); };
@@ -371,6 +376,7 @@ function openAdd() {
       blobs.length ? h('div', { class: 'photos' }, previews.map((u, i) => h('button', { type: 'button', 'aria-label': `Remove photo ${i + 1}`, onclick: () => { URL.revokeObjectURL(u); previews.splice(i, 1); blobs.splice(i, 1); step1(); } }, h('img', { src: u, alt: '' }), h('i', { art: ICONS.close }))))
         : h('p', {}, 'Start with a straight-on photo of the dial. A second one of the caseback makes the reference number easier to pin down.'),
       blobs.length < 4 && h('div', { class: 'pickers' }, picker('camera', 'Take a photo', { capture: 'environment' }), picker('library', 'Photo library', { multiple: true })),
+      blobs.length > 0 && h('label', { class: 'field' }, h('span', {}, 'Anything you know about it? (optional)'), h('textarea', { rows: '2', placeholder: 'Model, reference, limited edition, metal…', oninput: (e) => { facts = e.target.value.trim(); } }, facts)),
       error && h('p', { class: 'alert' }, error),
       blobs.length > 0 && h('button', { class: 'btn', type: 'button', onclick: run }, 'Identify this watch'),
       h('button', { class: 'btn quiet', type: 'button', onclick: () => step3({}) }, 'Type the details myself'));
@@ -383,7 +389,7 @@ function openAdd() {
     let lib;
     try {
       lib = await ai();
-      const r = await lib.identify(lib.makeClient(key), await Promise.all(blobs.map(store.toBase64)), { onCost: addCost, signal: abort.signal });
+      const r = await lib.identify(lib.makeClient(key), await Promise.all(blobs.map(store.toBase64)), { onCost: addCost, signal: abort.signal }, facts);
       if (abort.signal.aborted) return;
       if (!r.is_watch) step1('No watch was found in that photo. Try one with the whole dial in view.');
       else step3(r);
@@ -401,7 +407,7 @@ function openAdd() {
       if (!v.brand && !v.model) return toast('Enter at least a brand or model.');
       const btn = $('button.btn', form); btn.disabled = true;
       try {
-        const w = { id: crypto.randomUUID(), addedAt: new Date().toISOString(), worn: [], history: [], serviceYears: 5, ...v, pricePaid: amount(v.pricePaid), photoIds: await store.addPhotos(blobs) };
+        const w = { id: crypto.randomUUID(), addedAt: new Date().toISOString(), worn: [], history: [], serviceYears: 5, ...extra, ...v, facts, chat: talk, pricePaid: amount(v.pricePaid), photoIds: await store.addPhotos(blobs) };
         await store.putWatch(w);
         navigator.storage?.persist?.();
         tab = w.status;
@@ -416,14 +422,126 @@ function openAdd() {
       statusField(tab),
       h('button', { class: 'btn' }, store.settings().key ? 'Save and find prices' : 'Save'));
     const swap = (a) => { for (const k of ['brand', 'model', 'reference']) form.elements[k].value = a[k]; form.elements.nickname.value = ''; };
+    const discuss = () => openChat({
+      talk,
+      watch: () => ({ ...extra, ...values(form), pricePaid: amount(form.elements.pricePaid.value), facts }),
+      photos: () => Promise.all(blobs.map(store.toBase64)),
+      saveTalk: (newFacts) => { if (newFacts !== undefined) facts = newFacts; },
+      apply: (c) => {
+        const { addNote, ...rest } = c;
+        for (const [k, v] of Object.entries(rest)) { if (form.elements[k]) form.elements[k].value = v; else extra[k] = v; }
+        if (addNote) extra.notes = [extra.notes, addNote].filter(Boolean).join('\n');
+      },
+    });
     openSheet(r.brand ? 'Is this it?' : 'Watch details',
       r.brand && h('div', { class: 'verdict ' + r.confidence }, previews[0] && h('img', { src: previews[0], alt: 'Your photo' }), h('div', {},
         h('b', {}, { high: 'Strong match', medium: 'Likely match', low: 'Best guess' }[r.confidence]), h('p', {}, r.evidence))),
       r.better_photo && r.confidence !== 'high' && h('p', { class: 'fine' }, `To be sure: ${r.better_photo}`),
       r.alternatives?.length > 0 && h('div', { class: 'alts' }, h('h3', {}, 'It could also be'), r.alternatives.slice(0, 4).map((a) => h('button', { type: 'button', onclick: () => swap(a) }, h('b', {}, [a.brand, a.model, a.reference].filter(Boolean).join(' ')), h('span', {}, a.difference)))),
+      h('button', { class: 'btn quiet talk', type: 'button', onclick: discuss }, h('span', { art: ICONS.chat }), 'Tell Winder what you know'),
       form);
   }
   step1();
+}
+
+// ---------- chat ----------
+const LABELS = { brand: 'Brand', model: 'Model', reference: 'Reference', nickname: 'Nickname', acquired: 'Date acquired', pricePaid: 'Price paid', serial: 'Serial number', boxPapers: 'Box and papers', lastService: 'Last serviced', addNote: 'Add to notes' };
+const shown = (k, v) => (k === 'pricePaid' ? money(v) : k === 'acquired' || k === 'lastService' ? day(v) : v);
+
+// `about` says where the watch lives: saved on the phone, or still being added.
+function openChat(about) {
+  const { talk } = about;
+  let busy = null; // stops the request when the chat is closed
+  let error = '';
+  const log = h('div', { class: 'log', role: 'log', 'aria-live': 'polite' });
+  const box = h('textarea', { rows: '1', 'aria-label': 'Your message', placeholder: 'Tell me what you know', enterkeyhint: 'send' });
+  const send = h('button', { class: 'round send', 'aria-label': 'Send', art: ICONS.send });
+
+  function paint() {
+    const last = talk.at(-1);
+    log.replaceChildren(...[
+      h('div', { class: 'msg' }, 'Tell me anything you know about this watch: the reference, a limited edition, the metal, where or when you got it. I’ll use it to get the details right.'),
+      ...talk.flatMap((m) => [
+        h('div', { class: 'msg' + (m.me ? ' me' : '') }, m.text),
+        m.changes && h('div', { class: 'offer' },
+          h('dl', {}, Object.entries(m.changes).map(([k, v]) => row(LABELS[k] ?? k, shown(k, v)))),
+          m.applied ? h('p', { class: 'up' }, 'Updated ✓') : m.declined ? h('p', { class: 'fine' }, 'Not changed') : h('div', { class: 'pair' },
+            h('button', { class: 'btn', type: 'button', onclick: guard(async () => { m.applied = true; paint(); await about.saveTalk(); await about.apply(m.changes); }) }, 'Update watch'),
+            h('button', { class: 'btn quiet', type: 'button', onclick: guard(async () => { m.declined = true; paint(); await about.saveTalk(); }) }, 'No'))),
+      ]),
+      busy && h('div', { class: 'msg wait', id: 'chatwait' }, 'Thinking…'),
+      !busy && last?.me && h('div', { class: 'msg bad' }, h('p', {}, error || 'This message wasn’t answered.'), h('button', { class: 'text', type: 'button', onclick: guard(answer) }, 'Try again')),
+    ].filter(Boolean));
+    send.disabled = !!busy;
+    log.scrollTop = log.scrollHeight;
+  }
+
+  async function answer() {
+    const { key } = store.settings();
+    error = '';
+    if (!key) { error = 'Add your Claude key in Settings first.'; paint(); return; }
+    const stop = busy = new AbortController();
+    paint();
+    let lib;
+    try {
+      lib = await ai();
+      const w = await about.watch();
+      const r = await lib.chat(lib.makeClient(key), w, talk.slice(-24), await about.photos(), {
+        onCost: addCost, signal: stop.signal,
+        onSearch: () => { const el = $('#chatwait'); if (el) el.textContent = 'Checking the web…'; },
+      });
+      if (stop.signal.aborted) return;
+      const changes = lib.usableChanges(r.changes, await about.watch(), localToday());
+      talk.push({ text: r.reply, ...(Object.keys(changes).length && { changes }) });
+      await about.saveTalk(r.facts);
+    } catch (e) {
+      if (stop.signal.aborted) return;
+      console.error(e);
+      error = lib ? lib.explain(e) : 'The connection dropped. Check your signal and try again.';
+    } finally { if (busy === stop) busy = null; }
+    paint();
+  }
+
+  const submit = guard(async () => {
+    const text = box.value.trim();
+    if (!text || busy) return;
+    // A new message moves past any suggestion that was left open.
+    for (const m of talk) if (m.changes && !m.applied) m.declined = true;
+    talk.push({ me: true, text });
+    box.value = ''; grow();
+    await about.saveTalk();
+    await answer();
+  });
+  const grow = () => { box.style.height = 'auto'; box.style.height = `${Math.min(box.scrollHeight + 2, 140)}px`; };
+  box.addEventListener('input', grow);
+
+  chatBox.replaceChildren(
+    h('header', {}, h('h2', {}, 'About this watch'), svgBtn('close', 'Close', () => chatBox.close())), log,
+    h('form', { class: 'say', onsubmit: (e) => { e.preventDefault(); submit(); } }, box, send),
+    h('p', { class: 'fine center' }, 'What you type here is sent to Claude.'));
+  chatBox.onclose = () => { busy?.abort(); busy = null; setTimeout(updateWhenIdle, 1500); };
+  chatBox.showModal();
+  paint();
+}
+
+async function chatAbout(id) {
+  const w = await store.getWatch(id);
+  const talk = w.chat ?? [];
+  openChat({
+    talk,
+    watch: () => store.getWatch(id),
+    photos: async () => Promise.all((await Promise.all((await store.getWatch(id)).photoIds.slice(0, 4).map(store.getPhoto))).filter(Boolean).map(store.toBase64)),
+    saveTalk: (facts) => store.patchWatch(id, (c) => { c.chat = talk.slice(-60); if (facts !== undefined) c.facts = facts; }),
+    apply: async ({ addNote, ...rest }) => {
+      const renamed = ['brand', 'model', 'reference'].some((k) => k in rest);
+      await store.patchWatch(id, (c) => {
+        Object.assign(c, rest);
+        if (addNote) c.notes = [c.notes, addNote].filter(Boolean).join('\n');
+        if (renamed) { delete c.info; c.history = []; }
+      });
+      if (renamed) { toast('Updated. Looking up specs and prices again.'); lookUp(id); } else await render();
+    },
+  });
 }
 
 function openEdit(w, focus) {
@@ -535,7 +653,7 @@ const render = guard(async () => {
   setHands(app);
   if (route !== lastRoute) { scrollTo(0, 0); lastRoute = route; }
 });
-addEventListener('hashchange', () => { if (sheet.open) sheet.close(); render(); });
+addEventListener('hashchange', () => { if (chatBox.open) chatBox.close(); if (sheet.open) sheet.close(); render(); });
 setInterval(() => { if (!document.hidden) setHands(app); }, 1000);
 render().then(() => store.allWatches()).then(fixPhotos).catch(console.error);
 
@@ -543,7 +661,7 @@ render().then(() => store.allWatches()).then(fixPhotos).catch(console.error);
 // app comes back into view, and switch to it once nothing is in progress.
 let updateReady = false;
 function updateWhenIdle() {
-  if (updateReady && !sheet.open && !fixing.size && ![...jobs.values()].some((j) => !j.error) && location.hash !== '#/settings') location.reload();
+  if (updateReady && !sheet.open && !chatBox.open && !fixing.size && ![...jobs.values()].some((j) => !j.error) && location.hash !== '#/settings') location.reload();
 }
 if ('serviceWorker' in navigator) {
   const hadVersion = !!navigator.serviceWorker.controller;

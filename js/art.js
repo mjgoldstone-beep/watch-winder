@@ -152,6 +152,8 @@ export const ICONS = {
   back: icon('<path d="M15 5l-7 7 7 7"/>'),
   close: icon('<path d="M6 6l12 12M18 6L6 18"/>'),
   plus: icon('<path d="M12 5v14M5 12h14"/>'),
+  chat: icon('<path d="M4 5h16v11H11l-5 4v-4H4z"/><path d="M8 9h8M8 12.3h5"/>'),
+  send: icon('<path d="M12 19V6M6 11.5L12 5.5l6 6"/>'),
   camera: icon('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.6"/>'),
   library: icon('<rect x="4" y="5" width="16" height="14" rx="1.5"/><path d="M4 16l5-5 4 4 3-3 4 4"/><circle cx="15.5" cy="9" r="1.2"/>'),
   settings: icon(`<polygon points="${poly(12, 12, 9.5, 6, 0)}"/><path d="M7.5 12h9"/>`),
