@@ -4,7 +4,7 @@ import { preparePhoto } from './photos.js';
 import { cleanPicture, draw, fromPoints, limit, needsFixing, normAngle, openImage, plain, refine, VERSION } from './framing.js';
 import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
 
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const sheet = $('#sheet');
@@ -250,7 +250,7 @@ async function detail(id) {
 
   return [
     h('header', { class: 'top' }, svgBtn('back', 'Back to collection', () => { location.hash = '#/'; }), h('button', { class: 'text', type: 'button', onclick: () => openEdit(w) }, 'Edit')),
-    h('section', { class: 'hero one' }, drum(w, s.winding && !!wind?.self_winding)),
+    h('section', { class: 'hero one' }, drum(w, s.winding && wind?.self_winding !== false)),
     h('div', { class: 'name' }, h('p', {}, w.brand), h('h1', {}, w.model || 'Unnamed watch'), h('p', { class: 'ref' }, [w.reference && `Ref. ${w.reference}`, w.nickname].filter(Boolean).join(' · '))),
     info?.summary && h('p', { class: 'summary' }, info.summary),
     h('section', { class: 'panel' }, h('h2', {}, 'Value'), priceBlock),
