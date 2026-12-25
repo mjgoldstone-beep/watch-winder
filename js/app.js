@@ -4,7 +4,7 @@ import { preparePhoto } from './photos.js';
 import { cleanPicture, draw, fromPoints, limit, needsFixing, normAngle, openImage, plain, refine, VERSION } from './framing.js';
 import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
 
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const sheet = $('#sheet');
@@ -231,13 +231,12 @@ const cloudNote = () => store.settings().github && !cloud.busy && (cloud.error |
 
 function cloudPanel() {
   const { github } = store.settings();
-  const owner = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '';
   const about = h('p', {}, 'Saves your photos and watch details, including serial numbers, prices paid, notes and chats, to your own private GitHub repository. New ones are added automatically while the app is open. Your Claude key and GitHub token are never included.');
   if (github) return h('section', { class: 'panel' }, h('h2', {}, 'GitHub backup'), about, h('div', { id: 'cloud' }, cloudStatus()),
     h('p', { class: 'fine' }, `Saved in ${github.repo}. Photos you delete in Winder stay in the backup.`),
     h('button', { class: 'btn quiet', type: 'button', disabled: cloud.busy, onclick: () => { clearTimeout(cloudTimer); store.saveSettings({ github: null }); Object.assign(cloud, { error: '', other: false }); toast('Disconnected. The backup is still on GitHub.'); render(); } }, 'Disconnect'));
   return h('section', { class: 'panel' }, h('h2', {}, 'GitHub backup'), about,
-    h('p', {}, h('a', { href: 'https://github.com/settings/personal-access-tokens/new?name=Winder%20backup&description=Lets%20Winder%20save%20photos&expires_in=365&contents=write', target: '_blank', rel: 'noopener' }, 'Create a GitHub token'), ', choose “Only select repositories”, pick your private backup repository, then paste the token below.'),
+    h('p', {}, h('a', { href: 'https://github.com/settings/personal-access-tokens/new?name=Winder%20backup&description=Lets%20Winder%20save%20photos&expires_in=365&contents=write', target: '_blank', rel: 'noopener' }, 'Create a GitHub token'), ', choose “Only select repositories”, pick your private backup repository, then paste the token below. No repository yet? ', h('a', { href: 'https://github.com/new?name=watch-winder-backup&visibility=private', target: '_blank', rel: 'noopener' }, 'Make a private one'), ' first.'),
     h('form', { onsubmit: guard(async (e) => {
       e.preventDefault();
       const v = values(e.target);
@@ -248,9 +247,29 @@ function cloudPanel() {
       await render();
       await backUpNow();
     }) },
-      input('repo', 'Private repository', owner && `${owner}/watch-winder-backup`, { placeholder: 'your-name/watch-winder-backup', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' }),
+      input('repo', 'Private repository', '', { placeholder: 'your-name/watch-winder-backup', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' }),
       input('token', 'GitHub token', '', { type: 'password', autocomplete: 'off', placeholder: 'github_pat_…' }),
       h('button', { class: 'btn' }, 'Connect and back up')));
+}
+
+// ---------- welcome ----------
+// Shown once, to someone who has nothing saved here yet.
+const isNew = (s, all) => !s.welcomed && !s.key && !s.github && !all.length;
+function welcome() {
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const leave = (to) => () => { store.saveSettings({ welcomed: true }); if (to) location.hash = to; else render(); };
+  return [
+    h('section', { class: 'hero on small' }, h('div', { class: 'bezel big' }, h('div', { class: 'frame', art: movement() }), h('div', { class: 'glass' }), h('div', { class: 'frame', art: bezel() }))),
+    h('section', { class: 'welcome' },
+      h('h1', {}, 'Welcome to Winder'),
+      h('p', {}, 'Keep track of your watches, what they’re worth and when you got them. Your collection is stored on this phone.'),
+      h('ol', {},
+        !installed && h('li', {}, h('b', {}, 'Put it on your home screen first'), h('span', {}, 'iPhone: in Safari, tap Share, then Add to Home Screen, and open Winder from there. Android: use the Chrome menu.')),
+        h('li', {}, h('b', {}, 'Add your own Claude key'), h('span', {}, 'It identifies watches from photos, finds specs and prices, and straightens your pictures. Claude bills your account for what you use. You can skip this and type details in yourself.')),
+        h('li', {}, h('b', {}, 'Set up a backup'), h('span', {}, 'Once you’ve added watches, save a backup file or connect a private GitHub repository in Settings.'))),
+      h('button', { class: 'btn', type: 'button', onclick: leave('#/settings') }, 'Add a Claude key'),
+      h('button', { class: 'btn quiet', type: 'button', onclick: leave() }, 'Skip for now')),
+  ];
 }
 
 // ---------- home ----------
@@ -260,6 +279,7 @@ let tab = 'owned';
 async function home() {
   const s = store.settings();
   const all = await store.allWatches();
+  if (isNew(s, all)) return welcome();
   const list = s.collections;
   const here = list.find((c) => c.id === s.current); // none means every collection
   const shown = all.filter((w) => w.status === tab && (!here || store.collectionOf(w, list) === here.id)).sort(SORTS[s.sort]?.[1] ?? SORTS.recent[1]);

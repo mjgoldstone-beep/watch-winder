@@ -100,6 +100,14 @@ img { display: block; }
 .add .plus svg { width: 38px; height: 38px; display: block; }
 
 /* detail */
+.hero.small { width: min(48vw, 210px); margin-top: 24px; }
+.welcome h1 { text-align: center; padding-bottom: 8px; }
+.welcome > p { text-align: center; color: var(--dim); }
+.welcome ol { list-style: none; counter-reset: step; margin: 22px 0; padding: 0; display: grid; gap: 18px; }
+.welcome li { counter-increment: step; position: relative; padding-left: 46px; }
+.welcome li::before { content: counter(step); position: absolute; left: 0; top: 2px; width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid var(--rose); border-radius: 50%; color: var(--rose); }
+.welcome li b { display: block; font-weight: 500; }
+.welcome li span { color: var(--dim); font-size: 16px; }
 .hero.one { width: min(84vw, 380px); }
 .name { text-align: center; padding-bottom: 14px; }
 .name h1 { font-size: 31px; font-weight: 400; padding: 2px 0 4px; }
