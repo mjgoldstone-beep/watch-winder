@@ -1,0 +1,398 @@
+import { DEFS, ICONS, bezel, movement, setHands } from './art.js';
+import * as store from './store.js';
+import { preparePhoto } from './photos.js';
+import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const app = $('#app');
+const sheet = $('#sheet');
+$('#defs').innerHTML = DEFS;
+
+// Builds elements. Text always goes in as text, never as HTML, so nothing that
+// comes back from the web can run as code. Only our own drawings use `art`.
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'art') el.innerHTML = v;
+    else if (k in el && k !== 'list' && typeof v !== 'string') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat(3).filter((x) => x !== null && x !== undefined && x !== false && x !== ''));
+  return el;
+}
+const svgBtn = (name, label, onclick) => h('button', { class: 'round', type: 'button', 'aria-label': label, art: ICONS[name], onclick });
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  // Re-showing it as a popover keeps it above any open sheet.
+  if (t.matches(':popover-open')) t.hidePopover();
+  t.showPopover();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.hidePopover(), 4200);
+}
+const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { console.error(e); toast(e?.message || 'Something went wrong. Try again.'); } };
+
+// Photo addresses are cached for the life of the page.
+const urls = new Map();
+async function photoUrl(id) {
+  if (!urls.has(id)) {
+    const b = await store.getPhoto(id);
+    if (!b) return null;
+    urls.set(id, URL.createObjectURL(b));
+  }
+  return urls.get(id);
+}
+function photo(id, alt) {
+  const img = h('img', { alt, draggable: false });
+  if (id) photoUrl(id).then((u) => { if (u) img.src = u; });
+  return img;
+}
+
+// ---------- the winder drum ----------
+function drum(w, spinning) {
+  const dir = w?.info?.winding?.direction;
+  const cls = ['drum', spinning && 'on', dir === 'clockwise' ? 'cw' : dir === 'counterclockwise' ? 'ccw' : 'both'].filter(Boolean).join(' ');
+  return h('div', { class: 'bezel' },
+    h('div', { class: cls }, w ? (w.photoIds[0] ? photo(w.photoIds[0], '') : h('div', { class: 'cushion', art: movement() })) : h('div', { class: 'cushion empty' })),
+    h('div', { class: 'glass' }),
+    h('div', { class: 'frame', art: bezel() }));
+}
+
+// ---------- lookups running in the background ----------
+const jobs = new Map(); // watch id -> { step, searches, error }
+let aiModule;
+const ai = () => (aiModule ??= import('./ai.js').catch((e) => { aiModule = undefined; throw e; }));
+const addCost = (c) => store.saveSettings({ spent: store.settings().spent + c });
+const jobText = (j) => (j.searches ? `Searching the web · ${j.searches} ${j.searches === 1 ? 'search' : 'searches'}` : 'Looking up specs and prices');
+
+async function lookUp(id) {
+  if (jobs.get(id) && !jobs.get(id).error) return;
+  const { key } = store.settings();
+  if (!key) { location.hash = '#/settings'; toast('Add your Claude key to look up prices.'); return; }
+  const job = { searches: 0 };
+  jobs.set(id, job);
+  await render();
+  let lib;
+  try {
+    lib = await ai();
+    const w = await store.getWatch(id);
+    const asked = [w.brand, w.model, w.reference].join('|');
+    const info = await lib.research(lib.makeClient(key), w, {
+      onCost: addCost,
+      onSearch: (n) => { job.searches = n; document.querySelectorAll(`[data-job="${id}"]`).forEach((e) => { e.textContent = jobText(job); }); },
+    });
+    info.checkedAt = new Date().toISOString();
+    let stale = false;
+    await store.patchWatch(id, (cur) => {
+      if ([cur.brand, cur.model, cur.reference].join('|') !== asked) { stale = true; return; }
+      cur.info = info;
+      if (info.resale_price.typical) (cur.history ??= []).push({ on: info.checkedAt, typical: info.resale_price.typical });
+    });
+    jobs.delete(id);
+    if (stale) toast('The watch details changed during the lookup. Run it again.');
+  } catch (e) {
+    console.error(e);
+    job.error = lib ? lib.explain(e) : 'The connection dropped. Check your signal and try again.';
+  }
+  await render();
+}
+
+// ---------- home ----------
+const TABS = { owned: 'Collection', wishlist: 'Wishlist', sold: 'Sold' };
+let tab = 'owned';
+
+async function home() {
+  const s = store.settings();
+  const all = await store.allWatches();
+  const shown = all.filter((w) => w.status === tab).sort(SORTS[s.sort]?.[1] ?? SORTS.recent[1]);
+  const total = shown.reduce((n, w) => n + (resaleValue(w) ?? 0), 0);
+  const unpriced = shown.filter((w) => resaleValue(w) === null).length;
+
+  const hero = h('section', { class: 'hero' + (s.winding ? ' on' : '') },
+    h('div', { class: 'bezel big' }, h('div', { class: 'frame', art: movement() }), h('div', { class: 'glass' }), h('div', { class: 'frame', art: bezel() })));
+  const plate = h('section', { class: 'plate' },
+    h('div', {}, h('strong', {}, String(shown.length)), h('span', {}, shown.length === 1 ? 'watch' : 'watches')),
+    h('div', {}, h('strong', {}, total ? money(total) : '–'), h('span', {}, tab === 'sold' ? 'estimated value today' : 'estimated resale', unpriced && total ? `, ${unpriced} not priced` : '')));
+
+  const bays = shown.map((w) => {
+    const j = jobs.get(w.id);
+    const line = j ? (j.error ? 'Lookup failed' : jobText(j)) : resaleValue(w) !== null ? money(resaleValue(w)) : 'No price yet';
+    return h('a', { class: 'bay' + (s.winding ? ' lit' : ''), href: `#/w/${w.id}` },
+      drum(w, s.winding),
+      h('div', { class: 'tag' }, h('b', {}, w.brand || 'Unnamed'), h('span', {}, w.model || w.reference || ''),
+        h('em', { 'data-job': j && !j.error && w.id, class: j ? (j.error ? 'bad' : 'busy') : '' }, line)));
+  });
+  bays.push(h('button', { class: 'bay add', type: 'button', onclick: openAdd },
+    drum(null, false), h('div', { class: 'plus', art: ICONS.plus }), h('div', { class: 'tag' }, h('b', {}, 'Add a watch'), h('span', {}, 'From a photo'))));
+
+  return [
+    h('header', { class: 'top' }, h('h1', {}, 'Winder'), h('a', { class: 'round', href: '#/settings', 'aria-label': 'Settings', art: ICONS.settings })),
+    hero, plate,
+    h('nav', { class: 'tabs', 'aria-label': 'Show' }, Object.entries(TABS).map(([k, label]) =>
+      h('button', { type: 'button', 'aria-pressed': String(tab === k), onclick: () => { tab = k; render(); } }, label))),
+    h('div', { class: 'controls' },
+      h('label', { class: 'pick' }, h('span', {}, 'Sort'), h('select', { onchange: (e) => { store.saveSettings({ sort: e.target.value }); render(); } },
+        Object.entries(SORTS).map(([k, [label]]) => h('option', { value: k, selected: s.sort === k }, label)))),
+      h('label', { class: 'rocker' }, h('span', {}, 'Winding'), h('input', { type: 'checkbox', role: 'switch', checked: s.winding, onchange: (e) => { store.saveSettings({ winding: e.target.checked }); render(); } }))),
+    h('section', { class: 'cabinet' }, bays),
+  ];
+}
+
+// ---------- one watch ----------
+const row = (label, value) => value && h('div', { class: 'row' }, h('dt', {}, label), h('dd', {}, value));
+const links = (list) => list?.length > 0 && h('p', { class: 'src' }, 'Sources: ', list.map((s, i) => [i ? ', ' : '', h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, s.title || new URL(s.url).hostname)]));
+const KIND = { current_retail: 'Current retail', last_known_retail: 'Last known retail', dealer_unworn: 'Unworn, from dealers', not_found: 'New' };
+
+async function detail(id) {
+  const w = await store.getWatch(id);
+  if (!w) { location.replace('#/'); return []; }
+  const s = store.settings();
+  const j = jobs.get(id);
+  const info = w.info;
+  const gain = w.pricePaid && resaleValue(w) !== null ? resaleValue(w) - w.pricePaid : null;
+  const prev = w.history?.at(-2);
+  const due = serviceDue(w);
+  const worn = w.worn ?? [];
+  const today = localToday();
+
+  const price = (label, value, p, manual) => h('div', { class: 'price' },
+    h('h3', {}, label), h('strong', {}, value || 'Not found'),
+    manual ? h('p', {}, 'You entered this price.') : p?.note && h('p', {}, p.note),
+    !manual && value && (p?.sources?.length ? links(p.sources) : h('p', { class: 'src' }, 'No source link was confirmed for this price.')));
+
+  let priceBlock;
+  if (j && !j.error) priceBlock = h('div', { class: 'working' }, h('div', { class: 'mini on', art: movement() }), h('p', { 'data-job': id }, jobText(j)), h('small', {}, 'This can take a few minutes. Keep the app open.'));
+  else priceBlock = [
+    j?.error && h('p', { class: 'alert' }, j.error),
+    (info || w.manualNew || w.manualResale) && h('div', { class: 'prices' },
+      price(w.manualNew ? 'New' : KIND[info?.new_price.kind] ?? 'New', w.manualNew ? money(w.manualNew) : range(info?.new_price), info?.new_price, !!w.manualNew),
+      price('Resale', w.manualResale ? money(w.manualResale) : range(info?.resale_price), info?.resale_price, !!w.manualResale)),
+    info && h('p', { class: 'fine' }, `Estimates checked ${day(info.checkedAt)}.`, prev && !w.manualResale ? ` Typical resale is ${money(info.resale_price.typical)}, was ${money(prev.typical)} on ${day(prev.on)}.` : ''),
+    h('button', { class: 'btn' + (info ? ' quiet' : ''), type: 'button', onclick: () => lookUp(id) }, j?.error ? 'Try again' : info ? 'Update specs and prices' : 'Look up specs and prices'),
+  ];
+
+  const groups = ['Case', 'Dial', 'Movement', 'Bracelet', 'General'].map((g) => [g, info?.specs.filter((x) => x.group === g) ?? []]).filter(([, l]) => l.length);
+  const wind = info?.winding;
+
+  return [
+    h('header', { class: 'top' }, svgBtn('back', 'Back to collection', () => { location.hash = '#/'; }), h('button', { class: 'text', type: 'button', onclick: () => openEdit(w) }, 'Edit')),
+    h('section', { class: 'hero one' }, drum(w, s.winding && !!wind?.self_winding)),
+    h('div', { class: 'name' }, h('p', {}, w.brand), h('h1', {}, w.model || 'Unnamed watch'), h('p', { class: 'ref' }, [w.reference && `Ref. ${w.reference}`, w.nickname].filter(Boolean).join(' · '))),
+    info?.summary && h('p', { class: 'summary' }, info.summary),
+    h('section', { class: 'panel' }, h('h2', {}, 'Value'), priceBlock),
+    h('section', { class: 'panel' }, h('h2', {}, 'Ownership'), h('dl', {},
+      row('Acquired', w.acquired ? day(w.acquired) : h('button', { class: 'text', type: 'button', onclick: () => openEdit(w, 'acquired') }, 'Add a date')),
+      w.status === 'owned' && row('Owned for', ownedFor(w.acquired)),
+      row('Paid', money(w.pricePaid)),
+      gain !== null && row('Resale vs. paid', h('span', { class: gain < 0 ? 'down' : 'up' }, `${gain < 0 ? '−' : '+'}${money(Math.abs(gain))}`)),
+      row('Serial number', w.serial), row('Box and papers', w.boxPapers),
+      row('Last serviced', day(w.lastService)),
+      due && row('Service due', h('span', { class: due < new Date() ? 'down' : '' }, day(due.toISOString()))),
+      w.status === 'owned' && row('Worn', worn.length ? `${worn.length} ${worn.length === 1 ? 'day' : 'days'}, last on ${day(worn.at(-1))}` : 'Not logged yet'),
+      row('Notes', w.notes)),
+      w.status === 'owned' && h('button', { class: 'btn quiet', type: 'button', onclick: guard(async () => {
+        await store.patchWatch(id, (c) => { c.worn = worn.includes(today) ? worn.filter((d) => d !== today) : [...worn, today].sort(); });
+        render();
+      }) }, worn.includes(today) ? 'Worn today ✓ (tap to undo)' : 'I’m wearing it today')),
+    groups.map(([g, l]) => h('section', { class: 'panel' }, h('h2', {}, g), h('dl', {}, l.map((x) => row(x.label, x.value))))),
+    wind?.self_winding && h('section', { class: 'panel' }, h('h2', {}, 'Winder settings'), h('dl', {},
+      row('Turns per day', wind.turns_per_day ? String(wind.turns_per_day) : 'Not found'),
+      row('Direction', { both: 'Both ways', clockwise: 'Clockwise', counterclockwise: 'Counterclockwise', unknown: 'Not found' }[wind.direction]))),
+    info && h('div', { class: 'fine pad' }, links(info.spec_sources)),
+    h('section', { class: 'panel' }, h('h2', {}, 'Photos'), h('div', { class: 'photos' },
+      w.photoIds.map((p, i) => h('button', { type: 'button', 'aria-label': `Photo ${i + 1} of ${w.photoIds.length}`, onclick: () => openPhoto(w, p) }, photo(p, ''))),
+      h('label', { class: 'more', 'aria-label': 'Add photos' }, h('span', { art: ICONS.plus }), h('input', { type: 'file', accept: 'image/*', multiple: true, onchange: guard(async (e) => {
+        const ids = await store.addPhotos(await Promise.all([...e.target.files].map((x) => preparePhoto(x))));
+        await store.patchWatch(id, (c) => c.photoIds.push(...ids));
+        render();
+      }) })))),
+  ];
+}
+
+// ---------- settings ----------
+async function settingsPage() {
+  const s = store.settings();
+  const key = h('input', { type: 'password', id: 'key', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: s.key ? 'Saved on this phone' : 'sk-ant-…' });
+  return [
+    h('header', { class: 'top' }, svgBtn('back', 'Back to collection', () => { location.hash = '#/'; }), h('h1', {}, 'Settings'), h('span', { class: 'round ghost' })),
+    h('section', { class: 'panel' }, h('h2', {}, 'Claude key'),
+      h('p', {}, 'Claude identifies your watches and searches for prices. It needs a key from your own Claude Console account, which is billed separately for what you use.'),
+      h('form', { onsubmit: (e) => {
+        e.preventDefault();
+        const v = key.value.trim();
+        if (!v.startsWith('sk-ant-') || v.startsWith('sk-ant-admin')) return toast(v.startsWith('sk-ant-admin') ? 'That is an admin key. Create a regular API key instead.' : 'A Claude key starts with sk-ant-.');
+        store.saveSettings({ key: v }); toast('Key saved on this phone.'); render();
+      } }, h('label', { for: 'key' }, 'API key'), key, h('button', { class: 'btn' }, s.key ? 'Replace key' : 'Save key')),
+      s.key && h('button', { class: 'btn quiet', type: 'button', onclick: () => { store.saveSettings({ key: '' }); toast('Key removed.'); render(); } }, 'Remove key'),
+      h('p', { class: 'fine' }, h('a', { href: 'https://platform.claude.com/settings/keys', target: '_blank', rel: 'noopener noreferrer' }, 'Create a key in the Claude Console'), '. Set a monthly spending limit there too. The key is saved only on this phone, sent only to Claude, and never put in backups.'),
+      s.spent > 0 && h('p', { class: 'fine' }, `Used from this phone so far: about ${s.spent < 0.01 ? 'one cent' : '$' + s.spent.toFixed(2)}.`)),
+    h('section', { class: 'panel' }, h('h2', {}, 'Backup'),
+      h('p', {}, 'Your collection is stored only on this phone. Save a backup now and then, and before you change phones. Backups include serial numbers and photos, so keep them private.'),
+      h('button', { class: 'btn', type: 'button', onclick: guard(saveBackup) }, 'Save a backup'),
+      h('label', { class: 'btn quiet' }, 'Restore a backup', h('input', { type: 'file', accept: '.json,application/json', onchange: guard(async (e) => {
+        const [file] = e.target.files; e.target.value = '';
+        if (!file) return;
+        const n = await store.importBackup(file);
+        urls.clear(); toast(`Restored ${n} ${n === 1 ? 'watch' : 'watches'}.`);
+      }) }))),
+    h('section', { class: 'panel' }, h('h2', {}, 'Put it on your home screen'), h('p', {}, 'iPhone: open this page in Safari, tap Share, then Add to Home Screen. Do this before adding watches, because the home screen app keeps its own separate collection.'), h('p', {}, 'Android: open the Chrome menu, then Add to Home screen.')),
+  ];
+}
+
+async function saveBackup() {
+  const blob = await store.exportBackup();
+  const file = new File([blob], `winder-backup-${localToday()}.json`, { type: 'application/json' });
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  h('a', { href: url, download: file.name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// ---------- sheets ----------
+let onSheetClose;
+function openSheet(heading, ...body) {
+  sheet.replaceChildren(h('header', {}, h('h2', {}, heading), svgBtn('close', 'Close', () => sheet.close())), h('div', { class: 'body' }, body));
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
+}
+sheet.addEventListener('close', () => { onSheetClose?.(); onSheetClose = undefined; sheet.replaceChildren(); });
+
+const input = (name, label, value, props = {}) => h('label', { class: 'field' }, h('span', {}, label), h('input', { name, value: value ?? '', type: 'text', autocomplete: 'off', ...props }));
+const select = (name, label, value, options) => h('label', { class: 'field' }, h('span', {}, label), h('select', { name }, options.map(([v, t]) => h('option', { value: v, selected: v === (value ?? '') }, t))));
+const statusField = (v) => select('status', 'Keep it in', v, Object.entries(TABS));
+const amount = (v) => { const n = Number(String(v).replace(/[^0-9.]/g, '')); return n > 0 ? n : null; };
+const values = (form) => Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, v.trim()]));
+
+function openAdd() {
+  const blobs = [];
+  const previews = [];
+  const abort = new AbortController();
+  onSheetClose = () => { abort.abort(); previews.forEach(URL.revokeObjectURL); };
+
+  const add = guard(async (e) => {
+    const files = [...e.target.files]; e.target.value = '';
+    for (const x of files.slice(0, 4 - blobs.length)) {
+      const b = await preparePhoto(x);
+      blobs.push(b); previews.push(URL.createObjectURL(b));
+    }
+    if (!abort.signal.aborted) step1();
+  });
+  const picker = (ic, label, props) => h('label', { class: 'pickphoto' }, h('span', { art: ICONS[ic] }), label, h('input', { type: 'file', accept: 'image/*', onchange: add, ...props }));
+
+  function step1(error) {
+    openSheet('Add a watch',
+      blobs.length ? h('div', { class: 'photos' }, previews.map((u, i) => h('button', { type: 'button', 'aria-label': `Remove photo ${i + 1}`, onclick: () => { URL.revokeObjectURL(u); previews.splice(i, 1); blobs.splice(i, 1); step1(); } }, h('img', { src: u, alt: '' }), h('i', { art: ICONS.close }))))
+        : h('p', {}, 'Start with a straight-on photo of the dial. A second one of the caseback makes the reference number easier to pin down.'),
+      blobs.length < 4 && h('div', { class: 'pickers' }, picker('camera', 'Take a photo', { capture: 'environment' }), picker('library', 'Photo library', { multiple: true })),
+      error && h('p', { class: 'alert' }, error),
+      blobs.length > 0 && h('button', { class: 'btn', type: 'button', onclick: run }, 'Identify this watch'),
+      h('button', { class: 'btn quiet', type: 'button', onclick: () => step3({}) }, 'Type the details myself'));
+  }
+
+  async function run() {
+    const { key } = store.settings();
+    if (!key) { step1('Add your Claude key in Settings first, or type the details yourself.'); return; }
+    openSheet('Add a watch', h('div', { class: 'working' }, h('div', { class: 'mini on', art: movement() }), h('p', {}, 'Studying the dial'), h('small', {}, 'Keep the app open.')));
+    let lib;
+    try {
+      lib = await ai();
+      const r = await lib.identify(lib.makeClient(key), await Promise.all(blobs.map(store.toBase64)), { onCost: addCost, signal: abort.signal });
+      if (abort.signal.aborted) return;
+      if (!r.is_watch) step1('No watch was found in that photo. Try one with the whole dial in view.');
+      else step3(r);
+    } catch (e) {
+      if (abort.signal.aborted) return;
+      console.error(e);
+      step1(lib ? lib.explain(e) : 'The connection dropped. Check your signal and try again.');
+    }
+  }
+
+  function step3(r) {
+    const form = h('form', { onsubmit: guard(async (e) => {
+      e.preventDefault();
+      const v = values(form);
+      if (!v.brand && !v.model) return toast('Enter at least a brand or model.');
+      const btn = $('button.btn', form); btn.disabled = true;
+      try {
+        const w = { id: crypto.randomUUID(), addedAt: new Date().toISOString(), worn: [], history: [], serviceYears: 5, ...v, pricePaid: amount(v.pricePaid), photoIds: await store.addPhotos(blobs) };
+        await store.putWatch(w);
+        navigator.storage?.persist?.();
+        tab = w.status;
+        sheet.close();
+        location.hash = `#/w/${w.id}`;
+        if (store.settings().key) lookUp(w.id);
+      } finally { btn.disabled = false; }
+    }) },
+      input('brand', 'Brand', r.brand), input('model', 'Model', r.model), input('reference', 'Reference number', r.reference), input('nickname', 'Nickname', r.nickname),
+      input('acquired', 'Date acquired', '', { type: 'date', max: localToday() }), input('pricePaid', 'Price paid ($)', '', { inputmode: 'decimal' }),
+      statusField(tab),
+      h('button', { class: 'btn' }, store.settings().key ? 'Save and find prices' : 'Save'));
+    const swap = (a) => { for (const k of ['brand', 'model', 'reference']) form.elements[k].value = a[k]; form.elements.nickname.value = ''; };
+    openSheet(r.brand ? 'Is this it?' : 'Watch details',
+      r.brand && h('div', { class: 'verdict ' + r.confidence }, previews[0] && h('img', { src: previews[0], alt: 'Your photo' }), h('div', {},
+        h('b', {}, { high: 'Strong match', medium: 'Likely match', low: 'Best guess' }[r.confidence]), h('p', {}, r.evidence))),
+      r.better_photo && r.confidence !== 'high' && h('p', { class: 'fine' }, `To be sure: ${r.better_photo}`),
+      r.alternatives?.length > 0 && h('div', { class: 'alts' }, h('h3', {}, 'It could also be'), r.alternatives.slice(0, 4).map((a) => h('button', { type: 'button', onclick: () => swap(a) }, h('b', {}, [a.brand, a.model, a.reference].filter(Boolean).join(' ')), h('span', {}, a.difference)))),
+      form);
+  }
+  step1();
+}
+
+function openEdit(w, focus) {
+  const form = h('form', { onsubmit: guard(async (e) => {
+    e.preventDefault();
+    const v = values(form);
+    const renamed = ['brand', 'model', 'reference'].some((k) => v[k] !== (w[k] ?? ''));
+    await store.patchWatch(w.id, (c) => {
+      Object.assign(c, v, { pricePaid: amount(v.pricePaid), manualNew: amount(v.manualNew), manualResale: amount(v.manualResale), serviceYears: Number(v.serviceYears) });
+      // Specs and prices belong to the old reference, so they go with it.
+      if (renamed) { delete c.info; c.history = []; }
+    });
+    sheet.close();
+    if (renamed && w.info) toast('Look up specs and prices again for the new details.');
+    render();
+  }) },
+    input('brand', 'Brand', w.brand), input('model', 'Model', w.model), input('reference', 'Reference number', w.reference), input('nickname', 'Nickname', w.nickname), statusField(w.status),
+    input('acquired', 'Date acquired', w.acquired, { type: 'date', max: localToday() }), input('pricePaid', 'Price paid ($)', w.pricePaid, { inputmode: 'decimal' }),
+    input('serial', 'Serial number', w.serial), select('boxPapers', 'Box and papers', w.boxPapers, [['', 'Not set'], ['Full set', 'Full set'], ['Box only', 'Box only'], ['Papers only', 'Papers only'], ['Watch only', 'Watch only']]),
+    input('lastService', 'Last serviced', w.lastService, { type: 'date', max: localToday() }), select('serviceYears', 'Service every', String(w.serviceYears ?? 5), [3, 4, 5, 6, 7, 8, 10].map((n) => [String(n), `${n} years`])),
+    input('manualNew', 'My own new price ($)', w.manualNew, { inputmode: 'decimal', placeholder: 'Leave blank to use the estimate' }), input('manualResale', 'My own resale price ($)', w.manualResale, { inputmode: 'decimal', placeholder: 'Leave blank to use the estimate' }),
+    h('label', { class: 'field' }, h('span', {}, 'Notes'), h('textarea', { name: 'notes', rows: '3' }, w.notes ?? '')),
+    h('button', { class: 'btn' }, 'Save'));
+  const del = h('button', { class: 'btn danger', type: 'button', onclick: guard(async () => {
+    if (!del.dataset.sure) { del.dataset.sure = '1'; del.textContent = 'Tap again to delete for good'; return; }
+    await store.deleteWatch(w); sheet.close(); location.hash = '#/'; toast('Watch deleted.');
+  }) }, 'Delete this watch');
+  openSheet('Edit watch', form, del);
+  if (focus) form.elements[focus].focus();
+}
+
+function openPhoto(w, id) {
+  openSheet('Photo', h('div', { class: 'full' }, photo(id, title(w))),
+    w.photoIds[0] !== id && h('button', { class: 'btn', type: 'button', onclick: guard(async () => { await store.patchWatch(w.id, (c) => { c.photoIds = [id, ...c.photoIds.filter((p) => p !== id)]; }); sheet.close(); render(); }) }, 'Show this one in the winder'),
+    h('button', { class: 'btn danger', type: 'button', onclick: guard(async () => { await store.patchWatch(w.id, (c) => { c.photoIds = c.photoIds.filter((p) => p !== id); }); await store.deletePhoto(id); sheet.close(); render(); }) }, 'Delete photo'));
+}
+
+// ---------- screen switching ----------
+let lastRoute;
+let turn = 0;
+const render = guard(async () => {
+  const mine = ++turn;
+  const route = location.hash || '#/';
+  const view = route.startsWith('#/w/') ? await detail(route.slice(4)) : route === '#/settings' ? await settingsPage() : await home();
+  if (mine !== turn) return; // a newer screen has already been asked for
+  app.replaceChildren(...view.flat(3).filter(Boolean));
+  setHands(app);
+  if (route !== lastRoute) { scrollTo(0, 0); lastRoute = route; }
+});
+addEventListener('hashchange', () => { if (sheet.open) sheet.close(); render(); });
+setInterval(() => { if (!document.hidden) setHands(app); }, 1000);
+render();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);

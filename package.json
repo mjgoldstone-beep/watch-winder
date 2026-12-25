@@ -1,0 +1,15 @@
+{
+  "name": "watch-winder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8787",
+    "test": "node --test tests/*.test.mjs",
+    "vendor": "echo \"export { default } from '@anthropic-ai/sdk'\" | esbuild --bundle --minify --format=esm --platform=browser --target=safari16 --outfile=vendor/anthropic.js"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@fontsource-variable/jost": "^6.0.0",
+    "esbuild": "^0.28.2"
+  }
+}
