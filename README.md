@@ -18,7 +18,7 @@ It is a plain website with no server. Prices are estimates, not appraisals.
 2. Under **Source** choose **Deploy from a branch**, then branch **main** and folder **/ (root)**, and press **Save**.
 3. After a minute or two the page shows the address, like `https://YOUR-NAME.github.io/watch-winder/`.
 
-Free GitHub accounts need the repository to be public for Pages. Only the app's code is public. Your watches, photos and key are never in it.
+Free GitHub accounts need the repository to be public for Pages. Only the app's code is public. Your watches, photos and key are never in it. The optional backup goes to a second, **private** repository.
 
 ## Set it up on your phone
 
@@ -29,7 +29,7 @@ Free GitHub accounts need the repository to be public for Pages. Only the app's 
 
 ## Where things are kept
 
-- Watches, photos and the key are stored on the phone only. Clearing the browser's data or deleting the app erases them, so use **Settings → Save a backup** regularly.
+- Watches, photos and the key are stored on the phone. If you connect a private GitHub repository in Settings, photos and watch details are also backed up there. The app refuses to back up to a public one. Without it, everything is on the phone only. Clearing the browser's data or deleting the app erases them, so use **Settings → Save a backup** regularly.
 - When you identify a watch or tidy its photos, the photos go to Claude, with location data removed. For prices, only the brand, model, reference and nickname are sent. Saved serial numbers, prices paid, dates and notes are not sent. Anything you type in the chat is sent to Claude, so leave out what you'd rather keep private.
 - Never put the key in the code or in this repository.
 
@@ -45,6 +45,7 @@ Then open http://localhost:8787. `npm test` runs the tests. After updating the C
 |---|---|
 | `js/app.js` | The screens |
 | `js/ai.js` | Identification, specifications and prices |
+| `js/github.js` | Backup to a private GitHub repository |
 | `js/store.js` | Saving on the phone, backup and restore |
 | `js/framing.js` | Centering, sizing and straightening photos |
 | `js/art.js` | The bezel and movement drawings |

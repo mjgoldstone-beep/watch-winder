@@ -4,7 +4,7 @@ import { preparePhoto } from './photos.js';
 import { cleanPicture, draw, fromPoints, limit, needsFixing, normAngle, openImage, plain, refine, VERSION } from './framing.js';
 import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
 
-const APP_VERSION = '6';
+const APP_VERSION = '7';
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const sheet = $('#sheet');
@@ -170,6 +170,88 @@ function fixNote() {
   return null;
 }
 
+// ---------- GitHub backup ----------
+const cloud = { busy: false, text: '', error: '', other: false };
+let cloudTimer;
+const cloudCall = async () => { const { token, repo } = store.settings().github; const g = await import('./github.js'); return [g, g.connect(token, repo)]; };
+const saveGithub = (patch) => { const { github } = store.settings(); if (github) store.saveSettings({ github: { ...github, ...patch } }); };
+const knowing = (sha) => [...new Set([sha, ...(store.settings().github?.known ?? [])])].slice(0, 20);
+
+function backUpSoon(ms = 10000) {
+  clearTimeout(cloudTimer);
+  if (store.settings().github) cloudTimer = setTimeout(() => backUpNow(), ms);
+}
+store.onChange(() => backUpSoon());
+
+async function cloudWork(work) {
+  if (cloud.busy) return backUpSoon();
+  Object.assign(cloud, { busy: true, error: '', other: false, text: 'Checking your GitHub backup…' });
+  paintCloud();
+  try { await work(...await cloudCall()); } catch (e) {
+    console.error(e);
+    cloud.error = e?.message || 'The backup didn’t finish. Try again.';
+  }
+  cloud.busy = false;
+  paintCloud();
+  if (!sheet.open && !chatBox.open && location.hash !== '#/settings') await render();
+  updateWhenIdle();
+}
+const backUpNow = (replace = false) => cloudWork(async (g, call) => {
+  const { github, collections } = store.settings();
+  const r = await g.backUp(call, {
+    watches: await store.allWatches(), collections, known: github.known,
+    readPhoto: async (id) => { const b = await store.getPhoto(id); return b && store.toBase64(b); },
+    onProgress: (n, of) => { cloud.text = `Saving photo ${n} of ${of} to GitHub. Keep the app open.`; paintCloud(); },
+  });
+  if (r.result === 'other') cloud.other = true;
+  if (r.result === 'saved') saveGithub({ known: knowing(r.sha), savedAt: new Date().toISOString() });
+});
+const bringBack = () => cloudWork(async (g, call) => {
+  const got = await g.fetchMissing(call, (await store.allWatches()).map((w) => w.id), (n, of) => { cloud.text = `Bringing back photo ${n} of ${of}. Keep the app open.`; paintCloud(); });
+  await store.addAll(got);
+  saveGithub({ known: knowing(got.sha) });
+  urls.clear();
+  toast(`Brought back ${got.watches.length} ${got.watches.length === 1 ? 'watch' : 'watches'}.`);
+  store.allWatches().then(fixPhotos).catch(console.error);
+});
+
+function cloudStatus() {
+  const { github } = store.settings();
+  if (!github) return [];
+  if (cloud.busy) return [h('p', { role: 'status' }, cloud.text)];
+  if (cloud.other) return [
+    h('p', { class: 'alert' }, 'GitHub has a backup that didn’t come from this copy of Winder. Bring it back to add any watches missing here. Nothing on this phone is replaced.'),
+    h('button', { class: 'btn', type: 'button', onclick: bringBack }, 'Bring back my watches')];
+  return [
+    cloud.error ? h('p', { class: 'alert' }, cloud.error) : h('p', {}, github.savedAt ? `Backed up ${new Date(github.savedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.` : 'Connected. Your first backup starts once you have a watch.'),
+    h('button', { class: 'btn', type: 'button', onclick: () => backUpNow() }, cloud.error ? 'Try again' : 'Back up now')];
+}
+function paintCloud() { $('#cloud')?.replaceChildren(...cloudStatus()); }
+const cloudNote = () => store.settings().github && !cloud.busy && (cloud.error || cloud.other) && h('div', { class: 'note bad' }, h('p', {}, cloud.other ? 'GitHub has a backup from another copy of Winder.' : `GitHub backup didn’t finish. ${cloud.error}`), h('a', { href: '#/settings' }, 'Open Settings'));
+
+function cloudPanel() {
+  const { github } = store.settings();
+  const owner = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '';
+  const about = h('p', {}, 'Saves your photos and watch details, including serial numbers, prices paid, notes and chats, to your own private GitHub repository. New ones are added automatically while the app is open. Your Claude key and GitHub token are never included.');
+  if (github) return h('section', { class: 'panel' }, h('h2', {}, 'GitHub backup'), about, h('div', { id: 'cloud' }, cloudStatus()),
+    h('p', { class: 'fine' }, `Saved in ${github.repo}. Photos you delete in Winder stay in the backup.`),
+    h('button', { class: 'btn quiet', type: 'button', disabled: cloud.busy, onclick: () => { clearTimeout(cloudTimer); store.saveSettings({ github: null }); Object.assign(cloud, { error: '', other: false }); toast('Disconnected. The backup is still on GitHub.'); render(); } }, 'Disconnect'));
+  return h('section', { class: 'panel' }, h('h2', {}, 'GitHub backup'), about,
+    h('form', { onsubmit: guard(async (e) => {
+      e.preventDefault();
+      const v = values(e.target);
+      const repo = v.repo.replace(/^https:\/\/github\.com\//, '').replace(/(\.git)?\/?$/, '');
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return toast('Enter the repository as name/repository.');
+      if (!v.token) return toast('Paste your GitHub token.');
+      store.saveSettings({ github: { repo, token: v.token, known: [] } });
+      await render();
+      await backUpNow();
+    }) },
+      input('repo', 'Private repository', owner && `${owner}/watch-winder-backup`, { placeholder: 'your-name/watch-winder-backup', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' }),
+      input('token', 'GitHub token', '', { type: 'password', autocomplete: 'off', placeholder: 'github_pat_…' }),
+      h('button', { class: 'btn' }, 'Connect and back up')));
+}
+
 // ---------- home ----------
 const TABS = { owned: 'Collection', wishlist: 'Wishlist', sold: 'Sold' };
 let tab = 'owned';
@@ -203,6 +285,7 @@ async function home() {
   return [
     h('header', { class: 'top' }, h('h1', {}, h('button', { class: 'switch', type: 'button', 'aria-label': `${here?.name ?? 'All collections'}. Change collection`, onclick: guard(openCollections) }, h('span', {}, here?.name ?? 'All collections'), h('i', { art: ICONS.down }))), h('a', { class: 'round', href: '#/settings', 'aria-label': 'Settings', art: ICONS.settings })),
     hero, plate,
+    cloudNote(),
     fixNote() ?? (!s.key && all.some((w) => w.photoIds.some((p) => needsFixing(w.framing?.[p]))) && h('p', { class: 'note' }, 'Add your Claude key in ', h('a', { href: '#/settings' }, 'Settings'), ' to center and straighten your photos.')),
     h('nav', { class: 'tabs', 'aria-label': 'Show' }, Object.entries(TABS).map(([k, label]) =>
       h('button', { type: 'button', 'aria-pressed': String(tab === k), onclick: () => { tab = k; render(); } }, label))),
@@ -361,8 +444,9 @@ async function settingsPage() {
         location.hash = '#/';
         await retryPhotos();
       }) }, 'Fix all photos')),
-    h('section', { class: 'panel' }, h('h2', {}, 'Backup'),
-      h('p', {}, 'Everything is stored only on this phone. One backup holds every collection. Save a backup now and then, and before you change phones. Backups include serial numbers and photos, so keep them private.'),
+    cloudPanel(),
+    h('section', { class: 'panel' }, h('h2', {}, 'Backup file'),
+      h('p', {}, 'This saves everything as one file you keep yourself. It holds every collection. Save one now and then, and before you change phones. Backups include serial numbers and photos, so keep them private.'),
       h('button', { class: 'btn', type: 'button', onclick: guard(saveBackup) }, 'Save a backup'),
       h('label', { class: 'btn quiet' }, 'Restore a backup', h('input', { type: 'file', accept: '.json,application/json', onchange: guard(async (e) => {
         const [file] = e.target.files; e.target.value = '';
@@ -707,12 +791,13 @@ const render = guard(async () => {
 addEventListener('hashchange', () => { if (chatBox.open) chatBox.close(); if (sheet.open) sheet.close(); render(); });
 setInterval(() => { if (!document.hidden) setHands(app); }, 1000);
 render().then(() => store.allWatches()).then(fixPhotos).catch(console.error);
+backUpSoon(3000);
 
 // Home screen apps can stay open for days. Look for a new version whenever the
 // app comes back into view, and switch to it once nothing is in progress.
 let updateReady = false;
 function updateWhenIdle() {
-  if (updateReady && !sheet.open && !chatBox.open && !fixing.size && ![...jobs.values()].some((j) => !j.error) && location.hash !== '#/settings') location.reload();
+  if (updateReady && !sheet.open && !chatBox.open && !fixing.size && !cloud.busy && ![...jobs.values()].some((j) => !j.error) && location.hash !== '#/settings') location.reload();
 }
 if ('serviceWorker' in navigator) {
   const hadVersion = !!navigator.serviceWorker.controller;
@@ -724,6 +809,7 @@ if ('serviceWorker' in navigator) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   updateWhenIdle();
+  backUpSoon(3000);
   // Never redraw over a sheet or a half-typed key.
   store.allWatches().then((all) => { fixPhotos(all); if (fixing.size && !sheet.open && location.hash !== '#/settings') return render(); }).catch(console.error);
 });

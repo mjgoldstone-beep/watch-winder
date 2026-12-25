@@ -15,12 +15,16 @@ function db() {
   return dbp;
 }
 
+// Told about every change, so the backup can follow.
+let changed = () => {};
+export const onChange = (fn) => { changed = fn; };
+
 async function tx(stores, mode, fn) {
   const d = await db();
   return new Promise((ok, no) => {
     const t = d.transaction(stores, mode);
     const req = fn(t);
-    t.oncomplete = () => ok(req?.result);
+    t.oncomplete = () => { ok(req?.result); if (mode === 'readwrite') changed(); };
     t.onerror = t.onabort = () => no(t.error ?? new Error('Could not save'));
   });
 }
@@ -91,18 +95,24 @@ export async function importBackup(file) {
     && data.watches.every((w) => typeof w?.id === 'string' && Array.isArray(w.photoIds));
   if (!valid) throw new Error('That file isn’t a Winder backup.');
   const blobs = Object.entries(data.photos).map(([id, b64]) => [id, new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'image/jpeg' })]);
-  await tx(['watches', 'photos'], 'readwrite', (t) => {
-    blobs.forEach(([id, b]) => t.objectStore('photos').put(b, id));
-    data.watches.forEach((w) => t.objectStore('watches').put(w));
-  });
-  saveSettings({ collections: mergeCollections(collections(), data.collections) });
+  await addAll({ watches: data.watches, photos: blobs, collections: data.collections });
   return data.watches.length;
 }
 
-const DEFAULTS = { key: '', winding: true, sort: 'recent', spent: 0, collections: [{ id: 'mine', name: 'My watches' }], current: 'mine' };
+export async function addAll({ watches, photos, collections: more }) {
+  await tx(['watches', 'photos'], 'readwrite', (t) => {
+    photos.forEach(([id, b]) => t.objectStore('photos').put(b, id));
+    watches.forEach((w) => t.objectStore('watches').put(w));
+  });
+  saveSettings({ collections: mergeCollections(collections(), more) });
+}
+
+// `github` holds the token, so like the key it is never part of a backup.
+const DEFAULTS = { github: null, key: '', winding: true, sort: 'recent', spent: 0, collections: [{ id: 'mine', name: 'My watches' }], current: 'mine' };
 export function settings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('winder') || '{}') }; } catch { return { ...DEFAULTS }; }
 }
 export function saveSettings(patch) {
   localStorage.setItem('winder', JSON.stringify({ ...settings(), ...patch }));
+  if (patch.collections) changed();
 }
