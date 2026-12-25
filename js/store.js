@@ -59,6 +59,21 @@ const toBase64 = (blob) => new Promise((ok, no) => {
 });
 export { toBase64 };
 
+// ---------- collections ----------
+// The first collection always exists, and holds any watch that doesn't name
+// another one, including everything saved before collections were added.
+export const FIRST = 'mine';
+export const collections = () => settings().collections;
+export const collectionOf = (w, list = collections()) => (list.some((c) => c.id === w.collection) ? w.collection : FIRST);
+
+// Adds collections from a backup without renaming the ones already here.
+export function mergeCollections(here, incoming) {
+  const valid = (Array.isArray(incoming) ? incoming : []).filter((c) => typeof c?.id === 'string' && c.id !== 'all' && typeof c.name === 'string' && c.name.trim());
+  const out = [...here];
+  for (const c of valid) if (!out.some((x) => x.id === c.id)) out.push({ id: c.id, name: c.name.trim() });
+  return out;
+}
+
 export async function exportBackup() {
   const watches = await allWatches();
   const photos = {};
@@ -66,7 +81,7 @@ export async function exportBackup() {
     const b = await getPhoto(id);
     if (b) photos[id] = await toBase64(b);
   }
-  return new Blob([JSON.stringify({ app: 'watch-winder', version: 1, savedAt: new Date().toISOString(), watches, photos })], { type: 'application/json' });
+  return new Blob([JSON.stringify({ app: 'watch-winder', version: 1, savedAt: new Date().toISOString(), collections: collections(), watches, photos })], { type: 'application/json' });
 }
 
 export async function importBackup(file) {
@@ -80,10 +95,11 @@ export async function importBackup(file) {
     blobs.forEach(([id, b]) => t.objectStore('photos').put(b, id));
     data.watches.forEach((w) => t.objectStore('watches').put(w));
   });
+  saveSettings({ collections: mergeCollections(collections(), data.collections) });
   return data.watches.length;
 }
 
-const DEFAULTS = { key: '', winding: true, sort: 'recent', spent: 0 };
+const DEFAULTS = { key: '', winding: true, sort: 'recent', spent: 0, collections: [{ id: 'mine', name: 'My watches' }], current: 'mine' };
 export function settings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('winder') || '{}') }; } catch { return { ...DEFAULTS }; }
 }

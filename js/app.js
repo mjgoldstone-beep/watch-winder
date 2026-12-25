@@ -4,7 +4,7 @@ import { preparePhoto } from './photos.js';
 import { cleanPicture, draw, fromPoints, limit, needsFixing, normAngle, openImage, plain, refine, VERSION } from './framing.js';
 import { SORTS, day, localToday, money, newValue, ownedFor, range, resaleValue, serviceDue, title } from './format.js';
 
-const APP_VERSION = '5';
+const APP_VERSION = '6';
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app');
 const sheet = $('#sheet');
@@ -177,7 +177,9 @@ let tab = 'owned';
 async function home() {
   const s = store.settings();
   const all = await store.allWatches();
-  const shown = all.filter((w) => w.status === tab).sort(SORTS[s.sort]?.[1] ?? SORTS.recent[1]);
+  const list = s.collections;
+  const here = list.find((c) => c.id === s.current); // none means every collection
+  const shown = all.filter((w) => w.status === tab && (!here || store.collectionOf(w, list) === here.id)).sort(SORTS[s.sort]?.[1] ?? SORTS.recent[1]);
   const total = shown.reduce((n, w) => n + (resaleValue(w) ?? 0), 0);
   const unpriced = shown.filter((w) => resaleValue(w) === null).length;
 
@@ -192,14 +194,14 @@ async function home() {
     const line = j ? (j.error ? 'Lookup failed' : jobText(j)) : resaleValue(w) !== null ? money(resaleValue(w)) : 'No price yet';
     return h('a', { class: 'bay' + (s.winding ? ' lit' : ''), href: `#/w/${w.id}` },
       drum(w, s.winding),
-      h('div', { class: 'tag' }, h('b', {}, w.brand || 'Unnamed'), h('span', {}, w.model || w.reference || ''),
+      h('div', { class: 'tag' }, h('b', {}, w.brand || 'Unnamed'), h('span', {}, w.model || w.reference || ''), !here && h('span', {}, list.find((c) => c.id === store.collectionOf(w, list)).name),
         h('em', { 'data-job': j && !j.error && w.id, class: j ? (j.error ? 'bad' : 'busy') : '' }, line)));
   });
   bays.push(h('button', { class: 'bay add', type: 'button', onclick: openAdd },
     drum(null, false), h('div', { class: 'plus', art: ICONS.plus }), h('div', { class: 'tag' }, h('b', {}, 'Add a watch'), h('span', {}, 'From a photo'))));
 
   return [
-    h('header', { class: 'top' }, h('h1', {}, 'Winder'), h('a', { class: 'round', href: '#/settings', 'aria-label': 'Settings', art: ICONS.settings })),
+    h('header', { class: 'top' }, h('h1', {}, h('button', { class: 'switch', type: 'button', 'aria-label': `${here?.name ?? 'All collections'}. Change collection`, onclick: guard(openCollections) }, h('span', {}, here?.name ?? 'All collections'), h('i', { art: ICONS.down }))), h('a', { class: 'round', href: '#/settings', 'aria-label': 'Settings', art: ICONS.settings })),
     hero, plate,
     fixNote() ?? (!s.key && all.some((w) => w.photoIds.some((p) => needsFixing(w.framing?.[p]))) && h('p', { class: 'note' }, 'Add your Claude key in ', h('a', { href: '#/settings' }, 'Settings'), ' to center and straighten your photos.')),
     h('nav', { class: 'tabs', 'aria-label': 'Show' }, Object.entries(TABS).map(([k, label]) =>
@@ -211,6 +213,52 @@ async function home() {
     h('section', { class: 'cabinet' }, bays),
   ];
 }
+
+// ---------- collections ----------
+async function openCollections() {
+  const s = store.settings();
+  const list = s.collections;
+  const owned = (await store.allWatches()).filter((w) => w.status === 'owned');
+  const go = (id) => { store.saveSettings({ current: id }); sheet.close(); render(); };
+  const line = (id, name, watches) => {
+    const total = watches.reduce((n, w) => n + (resaleValue(w) ?? 0), 0);
+    return h('div', { class: 'coll' + (s.current === id ? ' now' : '') },
+      h('button', { type: 'button', 'aria-current': s.current === id && 'true', onclick: () => go(id) }, h('b', {}, name), h('span', {}, `${watches.length} ${watches.length === 1 ? 'watch' : 'watches'}${total ? `, ${money(total)}` : ''}`)),
+      id !== 'all' && h('button', { class: 'text', type: 'button', 'aria-label': `Rename or remove ${name}`, onclick: () => editCollection(id) }, 'Edit'));
+  };
+  openSheet('Collections',
+    list.map((c) => line(c.id, c.name, owned.filter((w) => store.collectionOf(w, list) === c.id))),
+    list.length > 1 && line('all', 'All collections', owned),
+    h('button', { class: 'btn', type: 'button', onclick: () => editCollection() }, 'Add a collection'));
+}
+
+function editCollection(id) {
+  const list = store.collections();
+  const now = list.find((c) => c.id === id);
+  const form = h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    const { name } = values(form);
+    if (!name) return toast('Enter a name.');
+    if (list.some((c) => c.id !== id && c.name.toLowerCase() === name.toLowerCase())) return toast('You already have a collection with that name.');
+    if (now) store.saveSettings({ collections: list.map((c) => (c.id === id ? { ...c, name } : c)) });
+    else {
+      const fresh = { id: crypto.randomUUID(), name };
+      store.saveSettings({ collections: [...list, fresh], current: fresh.id });
+      tab = 'owned';
+    }
+    sheet.close(); render();
+  } }, input('name', 'Name', now?.name, { placeholder: 'Whose watches are these?', maxlength: '40', autocapitalize: 'words' }), h('button', { class: 'btn' }, now ? 'Save' : 'Add collection'));
+  const remove = id && id !== store.FIRST && h('button', { class: 'btn danger', type: 'button', onclick: guard(async () => {
+    const count = (await store.allWatches()).filter((w) => store.collectionOf(w) === id).length;
+    if (count) return toast(`Move or delete its ${count === 1 ? 'watch' : `${count} watches`} first, including any in Wishlist and Sold.`);
+    store.saveSettings({ collections: list.filter((c) => c.id !== id), current: store.FIRST });
+    sheet.close(); render(); toast('Collection removed.');
+  }) }, 'Remove this collection');
+  openSheet(now ? 'Edit collection' : 'Add a collection', form, remove);
+  form.elements.name.focus();
+}
+// Only shown once there is more than one collection to choose from.
+const collectionField = (id) => { const list = store.collections(); return list.length > 1 && select('collection', 'Belongs to', id, list.map((c) => [c.id, c.name])); };
 
 // ---------- one watch ----------
 const row = (label, value) => value && h('div', { class: 'row' }, h('dt', {}, label), h('dd', {}, value));
@@ -255,6 +303,7 @@ async function detail(id) {
     info?.summary && h('p', { class: 'summary' }, info.summary),
     h('section', { class: 'panel' }, h('h2', {}, 'Value'), priceBlock),
     h('section', { class: 'panel' }, h('h2', {}, 'Ownership'), h('dl', {},
+      store.collections().length > 1 && row('Belongs to', store.collections().find((c) => c.id === store.collectionOf(w)).name),
       row('Acquired', w.acquired ? day(w.acquired) : h('button', { class: 'text', type: 'button', onclick: () => openEdit(w, 'acquired') }, 'Add a date')),
       w.status === 'owned' && row('Owned for', ownedFor(w.acquired)),
       row('Paid', money(w.pricePaid)),
@@ -313,7 +362,7 @@ async function settingsPage() {
         await retryPhotos();
       }) }, 'Fix all photos')),
     h('section', { class: 'panel' }, h('h2', {}, 'Backup'),
-      h('p', {}, 'Your collection is stored only on this phone. Save a backup now and then, and before you change phones. Backups include serial numbers and photos, so keep them private.'),
+      h('p', {}, 'Everything is stored only on this phone. One backup holds every collection. Save a backup now and then, and before you change phones. Backups include serial numbers and photos, so keep them private.'),
       h('button', { class: 'btn', type: 'button', onclick: guard(saveBackup) }, 'Save a backup'),
       h('label', { class: 'btn quiet' }, 'Restore a backup', h('input', { type: 'file', accept: '.json,application/json', onchange: guard(async (e) => {
         const [file] = e.target.files; e.target.value = '';
@@ -407,10 +456,12 @@ function openAdd() {
       if (!v.brand && !v.model) return toast('Enter at least a brand or model.');
       const btn = $('button.btn', form); btn.disabled = true;
       try {
-        const w = { id: crypto.randomUUID(), addedAt: new Date().toISOString(), worn: [], history: [], serviceYears: 5, ...extra, ...v, facts, chat: talk, pricePaid: amount(v.pricePaid), photoIds: await store.addPhotos(blobs) };
+        const { current } = store.settings();
+        const w = { id: crypto.randomUUID(), collection: store.collectionOf({ collection: current }), addedAt: new Date().toISOString(), worn: [], history: [], serviceYears: 5, ...extra, ...v, facts, chat: talk, pricePaid: amount(v.pricePaid), photoIds: await store.addPhotos(blobs) };
         await store.putWatch(w);
         navigator.storage?.persist?.();
         tab = w.status;
+        if (current !== 'all') store.saveSettings({ current: w.collection });
         sheet.close();
         fixPhotos([w]);
         location.hash = `#/w/${w.id}`;
@@ -419,7 +470,7 @@ function openAdd() {
     }) },
       input('brand', 'Brand', r.brand), input('model', 'Model', r.model), input('reference', 'Reference number', r.reference), input('nickname', 'Nickname', r.nickname),
       input('acquired', 'Date acquired', '', { type: 'date', max: localToday() }), input('pricePaid', 'Price paid ($)', '', { inputmode: 'decimal' }),
-      statusField(tab),
+      collectionField(store.collectionOf({ collection: store.settings().current })), statusField(tab),
       h('button', { class: 'btn' }, store.settings().key ? 'Save and find prices' : 'Save'));
     const swap = (a) => { for (const k of ['brand', 'model', 'reference']) form.elements[k].value = a[k]; form.elements.nickname.value = ''; };
     const discuss = () => openChat({
@@ -558,7 +609,7 @@ function openEdit(w, focus) {
     if (renamed && w.info) toast('Look up specs and prices again for the new details.');
     render();
   }) },
-    input('brand', 'Brand', w.brand), input('model', 'Model', w.model), input('reference', 'Reference number', w.reference), input('nickname', 'Nickname', w.nickname), statusField(w.status),
+    input('brand', 'Brand', w.brand), input('model', 'Model', w.model), input('reference', 'Reference number', w.reference), input('nickname', 'Nickname', w.nickname), collectionField(store.collectionOf(w)), statusField(w.status),
     input('acquired', 'Date acquired', w.acquired, { type: 'date', max: localToday() }), input('pricePaid', 'Price paid ($)', w.pricePaid, { inputmode: 'decimal' }),
     input('serial', 'Serial number', w.serial), select('boxPapers', 'Box and papers', w.boxPapers, [['', 'Not set'], ['Full set', 'Full set'], ['Box only', 'Box only'], ['Papers only', 'Papers only'], ['Watch only', 'Watch only']]),
     input('lastService', 'Last serviced', w.lastService, { type: 'date', max: localToday() }), select('serviceYears', 'Service every', String(w.serviceYears ?? 5), [3, 4, 5, 6, 7, 8, 10].map((n) => [String(n), `${n} years`])),

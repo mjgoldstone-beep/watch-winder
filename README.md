@@ -7,6 +7,7 @@ A phone app for a watch collection, styled as a watch winder with an openworked 
 - Claude then searches the web for full specifications, the new price and the resale price, with links to its sources.
 - A chat bubble on each watch lets you tell Claude what you know, to correct the identification or fill in details. Nothing changes until you accept it.
 - Track the date acquired and how long you've owned it, price paid, serial number, box and papers, servicing, and days worn.
+- Keep several collections, one per person for example. Tap the collection's name at the top to switch, add or rename.
 - Sort by date acquired, value, brand or longest unworn. Separate lists for Collection, Wishlist and Sold.
 
 It is a plain website with no server. Prices are estimates, not appraisals.

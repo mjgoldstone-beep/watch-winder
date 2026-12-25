@@ -22,6 +22,16 @@ img { display: block; }
 .ghost { visibility: hidden; }
 .text { color: var(--rose); min-height: 44px; padding: 0 4px; }
 
+.top h1 { min-width: 0; }
+.switch { display: flex; align-items: center; gap: 4px; min-height: 44px; max-width: 100%; padding: 0; text-align: left; }
+.switch span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch i { display: grid; color: var(--rose); flex: none; }
+.coll { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding-right: 14px; border: 1px solid var(--edge); border-radius: 6px; }
+.coll.now { border-color: var(--rose); }
+.coll button:first-child { flex: 1; min-width: 0; text-align: left; padding: 12px 14px; }
+.coll b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.coll span { color: var(--dim); font-size: 16px; }
+
 /* bezel, drum and glass */
 .bezel { position: relative; width: 100%; aspect-ratio: 1; }
 .frame, .glass, .drum { position: absolute; }

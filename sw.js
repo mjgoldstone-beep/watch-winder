@@ -1,6 +1,6 @@
 // Lets the app open without a signal. Always tries the network first, so a new
 // version pushed to GitHub shows up the next time the app is opened online.
-const CACHE = 'winder-v5';
+const CACHE = 'winder-v6';
 const FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/ai.js', 'js/art.js', 'js/store.js', 'js/photos.js', 'js/framing.js', 'js/format.js', 'vendor/anthropic.js', 'fonts/jost.woff2', 'manifest.webmanifest', 'icons/icon-192.png'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(
